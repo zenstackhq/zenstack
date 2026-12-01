@@ -46,7 +46,6 @@ import {
     ValueListNode,
     ValueNode,
     WhereNode,
-    sql,
     type OperandExpression,
     type OperationNode,
 } from 'kysely';
@@ -126,6 +125,12 @@ export type ExpressionTransformerContext = {
      * The table alias name used to compile `this` keyword
      */
     thisAlias?: string;
+
+    /**
+     * Whether `this` is the entity being created, read from the input `VALUES` table built by the
+     * policy handler (see `enforcePreCreatePolicyForRows`) rather than from stored rows
+     */
+    thisIsCreateInput?: boolean;
 };
 
 // a registry of expression handlers marked with @expr
@@ -202,13 +207,6 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
     @expr('array')
     // @ts-expect-error
     private _array(expr: ArrayExpression, context: ExpressionTransformerContext) {
-        if (expr.items.length > 0 && expr.items.every(ExpressionUtils.isEnum)) {
-            // a list of enum members, passed as a plain value like other enum arrays (see `transformValue`)
-            return this.transformValue(
-                expr.items.map((item) => item.value),
-                expr.type as BuiltinType,
-            );
-        }
         return this.dialect
             .buildArrayValue(
                 expr.items.map((item) => new ExpressionWrapper(this.transform(item, context))),
@@ -314,26 +312,12 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
                 }
 
                 const right = this.transform(normalizedRight, context);
-                if (ValueNode.is(right) && Array.isArray(right.value)) {
-                    // an array value (e.g. `field in auth().enumArray`), also as an `IN (...)` list
-                    if (right.value.length === 0) {
-                        return this.transformValue(false, 'Boolean');
-                    }
-                    return BinaryOperationNode.create(
-                        left,
-                        OperatorNode.create('in'),
-                        ValueListNode.create(right.value.map((v) => ValueNode.create(v))),
-                    );
-                } else if (ValueListNode.is(right)) {
+                if (ValueListNode.is(right)) {
                     // simple `in` operator with a list of values, e.g. `field in [auth().x, 2]`
                     return BinaryOperationNode.create(left, OperatorNode.create('in'), right);
                 } else {
-                    // array contains; an input enum field (text) is compared with the array as text
-                    const asText = this.readsInputEnumField(normalizedLeft, context);
-                    const comparand = asText
-                        ? this.dialect.castText(new ExpressionWrapper(left)).toOperationNode()
-                        : left;
-                    const array = asText ? this.castTextArray(right) : right;
+                    // array contains, e.g. `field in arrayField`, `field in this.relation.arrayField` or
+                    // `field in auth().arrayField` (array values are only lists on SQLite and MySQL)
                     if (SelectQueryNode.is(right)) {
                         // RHS is a correlated subquery selecting an array column (e.g.
                         // `this.relation.arrayField`). As a scalar subquery it yields the
@@ -343,18 +327,18 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
                         const rightFieldDef = this.getFieldDefFromFieldRef(normalizedRight, context);
                         return this.dialect
                             .buildArrayContains(
-                                new ExpressionWrapper(array),
-                                new ExpressionWrapper(comparand),
+                                new ExpressionWrapper(right),
+                                new ExpressionWrapper(left),
                                 rightFieldDef?.type,
                             )
                             .toOperationNode();
                     }
 
-                    // path for direct array field (not from relation)
+                    // an array field of this model, or an array value
                     return BinaryOperationNode.create(
-                        comparand,
+                        left,
                         OperatorNode.create('='),
-                        FunctionNode.create('any', [array]),
+                        FunctionNode.create('any', [right]),
                     );
                 }
             }
@@ -370,13 +354,14 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
             const rightFieldDef = this.getFieldDefFromFieldRef(normalizedRight, context);
             // Map ZModel operator to SQL operator string
             const sqlOp = op === '==' ? '=' : op;
-            // input enum fields are typed as text, so both operands are compared as text
-            const asText =
-                this.readsInputEnumField(normalizedLeft, context) || this.readsInputEnumField(normalizedRight, context);
-            const operand = (node: OperationNode) =>
-                asText ? this.dialect.castText(new ExpressionWrapper(node)) : new ExpressionWrapper(node);
             return this.dialect
-                .buildComparison(operand(left), leftFieldDef, sqlOp, operand(right), rightFieldDef)
+                .buildComparison(
+                    new ExpressionWrapper(left),
+                    leftFieldDef,
+                    sqlOp,
+                    new ExpressionWrapper(right),
+                    rightFieldDef,
+                )
                 .toOperationNode();
         }
     }
@@ -611,6 +596,7 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
                     operation: context.operation,
                     thisType: context.thisType,
                     thisAlias: context.thisAlias,
+                    thisIsCreateInput: context.thisIsCreateInput,
                     modelOrType: context.modelOrType,
                     contextValue: item,
                     bindingScope: bindingScope,
@@ -758,11 +744,6 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
     }
 
     private transformValue(value: unknown, type: BuiltinType): OperationNode {
-        if (Array.isArray(value) && QueryUtils.isEnum(this.schema, type)) {
-            // enum arrays are passed as a single parameter, which is typed by the operand it's
-            // compared with (a dialect array value would be typed as a text array)
-            return ValueNode.create(value);
-        }
         if (value === true) {
             return trueNode(this.dialect);
         } else if (value === false) {
@@ -805,21 +786,9 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
         if (!func) {
             throw createUnsupportedError(`Function not implemented: ${expr.function}`);
         }
-        // array functions compare an enum array field's elements by member names, like binary operations
-        const comparesArrayField = ['has', 'hasSome', 'hasEvery'].includes(expr.function);
-        let args = (expr.args ?? []).map((arg, i) =>
-            this.transformCallArg(arg, context, comparesArrayField && i === 0),
-        );
-        if (comparesArrayField && expr.args?.[0] && !ExpressionUtils.isField(expr.args[0])) {
-            // without a field to type them, array values (see `transformValue`) are typed as text arrays
-            args = args.map((arg) => {
-                const node = arg.toOperationNode();
-                return ValueNode.is(node) && Array.isArray(node.value)
-                    ? new ExpressionWrapper(this.castTextArray(node))
-                    : arg;
-            });
-        }
-
+        // array functions compare elements, so enum fields are compared by member names like in `_binary`
+        const compares = ['has', 'hasSome', 'hasEvery'].includes(expr.function);
+        const args = (expr.args ?? []).map((arg) => this.transformCallArg(arg, context, compares));
         return func(this.eb, args, {
             client: this.client,
             dialect: this.dialect,
@@ -1282,56 +1251,26 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
         return !!fieldDef?.relation;
     }
 
-    // converts stored values of an enum field to member names (a no-op for other fields)
+    // converts stored values of an enum field to member names (a no-op for other fields); computed fields
+    // aren't converted: the ORM takes what their expression yields as member names (it doesn't map them)
     private asEnumName(fieldDef: FieldDef, node: OperationNode) {
-        return QueryUtils.isEnum(this.schema, fieldDef.type)
-            ? QueryUtils.enumName(this.schema, fieldDef.type, node, !!fieldDef.array)
+        return QueryUtils.isEnum(this.schema, fieldDef.type) && !fieldDef.computed
+            ? this.dialect.buildEnumName(fieldDef.type, node, !!fieldDef.array)
             : node;
     }
 
     /**
-     * Whether fields resolve against the entity being created, i.e. the input `VALUES` table built by
-     * the policy handler (see `enforcePreCreatePolicyForOne`), which carries input values (enum member
-     * names) rather than stored ones. That's the case at the top level of a create rule, for bare
-     * fields and `this.field`; inside a collection predicate (incl. on self-relations, which are
-     * aliased differently) fields refer to stored rows.
+     * Whether fields resolve against the entity being created (see `thisIsCreateInput`), whose input
+     * values carry enum member names rather than stored values. That's the case at the top level of
+     * the rule, for bare fields and `this.field`; inside a collection predicate (incl. on
+     * self-relations, which are aliased differently) fields refer to stored rows.
      */
     private readsCreateInput(context: ExpressionTransformerContext) {
         return (
-            context.operation === 'create' &&
+            !!context.thisIsCreateInput &&
             context.modelOrType === context.thisType &&
             context.alias === context.thisAlias
         );
-    }
-
-    /**
-     * Whether the operand is an enum field read from a `VALUES` table built from input: `before()`
-     * rows, or the entity being created (see {@link readsCreateInput}). These tables carry member
-     * names typed as text, while stored columns may have a native enum type (PostgreSQL has no
-     * `text = "Enum"` operator), so comparisons with them are done on text.
-     */
-    private readsInputEnumField(expr: Expression, context: ExpressionTransformerContext) {
-        let fieldDef: FieldDef | undefined;
-        if (ExpressionUtils.isMember(expr) && expr.members.length === 1 && isBeforeInvocation(expr.receiver)) {
-            // `before()` always refers to the model being updated
-            fieldDef = QueryUtils.getField(this.schema, context.thisType, expr.members[0]!);
-        } else if (
-            ExpressionUtils.isMember(expr) &&
-            expr.members.length === 1 &&
-            ExpressionUtils.isThis(expr.receiver) &&
-            context.operation === 'create'
-        ) {
-            // `this.field` always refers to the entity the rule belongs to
-            fieldDef = QueryUtils.getField(this.schema, context.thisType, expr.members[0]!);
-        } else if (ExpressionUtils.isField(expr) && this.readsCreateInput(context)) {
-            fieldDef = QueryUtils.getField(this.schema, context.modelOrType, expr.field);
-        }
-        return !!fieldDef && QueryUtils.isEnum(this.schema, fieldDef.type);
-    }
-
-    // casts a (PostgreSQL) array to `text[]`
-    private castTextArray(node: OperationNode): OperationNode {
-        return this.eb.cast(new ExpressionWrapper(node), sql`text[]`).toOperationNode();
     }
 
     private getFieldDefFromFieldRef(expr: Expression, context: ExpressionTransformerContext): FieldDef | undefined {

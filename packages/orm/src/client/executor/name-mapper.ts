@@ -3,6 +3,7 @@ import type { EnumField, FieldDef, ModelDef, SchemaDef } from '@zenstackhq/schem
 import {
     AliasNode,
     BinaryOperationNode,
+    CastNode,
     CaseWhenBuilder,
     ColumnNode,
     ColumnUpdateNode,
@@ -31,6 +32,7 @@ import {
     ValueListNode,
     ValueNode,
     ValuesNode,
+    sql,
 } from 'kysely';
 import type { ClientContract } from '../contract';
 import { getCrudDialect } from '../crud/dialects';
@@ -357,12 +359,16 @@ export class QueryNameMapper extends OperationNodeTransformer {
     }
 
     /**
-     * Comparisons involving enum values converted to names (see `QueryUtils.enumName`) are correct
+     * Comparisons involving enum values converted to names (see `BaseCrudDialect.buildEnumName`) are correct
      * but can't use indexes. Since each member has a single database value, the common shapes are
      * turned back into comparisons of database values:
      * - `name(x) op name(y)` (same enum) → `x op y`
      * - `name(x) op 'NAME'` (also value lists and arrays) → `x op 'value'`
      * - `'NAME' = any(name(x))` and `name(x) = any(name(y))` → `'value' = any(x)` and `x = any(y)`
+     * - `name(x) = any(['NAME'])` → `x = any(['value'])`
+     *
+     * Values in database representation are passed as untyped parameters, so that they're typed by
+     * the expression they're compared with (e.g. a native enum column).
      *
      * Returns `undefined` for other shapes, e.g. comparisons with values that aren't member names or
      * with expressions yielding names, which are then computed on names.
@@ -372,16 +378,26 @@ export class QueryNameMapper extends OperationNodeTransformer {
             return undefined;
         }
         const optimizeOperands = (a: OperationNode, b: OperationNode): [OperationNode, OperationNode] | undefined => {
-            // `a = any(name(array))`
-            const arrayConversion = this.unwrapAnyOfEnumConversion(b);
-            if (arrayConversion) {
+            const anyArg = this.unwrapAny(b);
+            if (anyArg) {
+                // `a = any(array)`
                 const scalar = unwrapEnumConversion(a);
-                const left = scalar
-                    ? scalar.enumType === arrayConversion.enumType && !scalar.array
-                        ? scalar.operand
-                        : undefined
-                    : this.toEnumDbValue(arrayConversion.enumType, a);
-                return left ? [left, FunctionNode.create('any', [arrayConversion.operand])] : undefined;
+                const array = unwrapEnumConversion(anyArg);
+                let operands: [OperationNode, OperationNode] | undefined;
+                if (array?.array) {
+                    // `name(x) = any(name(y))` or `'NAME' = any(name(y))`
+                    const left = scalar
+                        ? scalar.enumType === array.enumType && !scalar.array
+                            ? scalar.operand
+                            : undefined
+                        : this.toEnumDbValue(array.enumType, a);
+                    operands = left && [left, array.operand];
+                } else if (!array && scalar && !scalar.array) {
+                    // `name(x) = any(['NAME'])`
+                    const values = this.toEnumDbValue(scalar.enumType, anyArg);
+                    operands = values && [scalar.operand, values];
+                }
+                return operands && [operands[0], FunctionNode.create('any', [operands[1]])];
             }
 
             const conversion = unwrapEnumConversion(a);
@@ -409,20 +425,18 @@ export class QueryNameMapper extends OperationNodeTransformer {
         return undefined;
     }
 
-    // the conversion wrapped in `any(...)`, if any
-    private unwrapAnyOfEnumConversion(node: OperationNode) {
-        if (!FunctionNode.is(node) || node.func !== 'any' || node.arguments.length !== 1) {
-            return undefined;
-        }
-        const conversion = unwrapEnumConversion(node.arguments[0]!);
-        return conversion?.array ? conversion : undefined;
+    // the argument of `any(...)`, if the node is one
+    private unwrapAny(node: OperationNode) {
+        return FunctionNode.is(node) && node.func === 'any' && node.arguments.length === 1
+            ? node.arguments[0]
+            : undefined;
     }
 
     /**
      * Converts values holding member names of the enum to database values: a value (scalar or array),
-     * a list of values, or an `ARRAY[value]` constructor (as built for array containment), which is
-     * turned into an array value. Returns `undefined` if the node is anything else or holds a string
-     * that isn't a member name.
+     * a list of values, or an array constructor of values (see {@link getArrayConstructorValues}),
+     * which is turned into an array value. Returns `undefined` if the node is anything else or holds a
+     * string that isn't a member name.
      */
     private toEnumDbValue(enumType: string, node: OperationNode): OperationNode | undefined {
         const { toDbValue } = getEnumValueMappings(this.schema, enumType);
@@ -453,18 +467,45 @@ export class QueryNameMapper extends OperationNodeTransformer {
                 ? ValueListNode.create(items as OperationNode[])
                 : undefined;
         }
-        if (
-            RawNode.is(node) &&
-            node.sqlFragments.length === 2 &&
-            node.sqlFragments[0] === 'ARRAY[' &&
-            node.sqlFragments[1] === ']' &&
-            node.parameters.length === 1 &&
-            ValueNode.is(node.parameters[0]!)
-        ) {
-            const converted = convert([node.parameters[0].value]);
+        const arrayValues = this.getArrayConstructorValues(node);
+        if (arrayValues) {
+            const converted = convert(arrayValues);
+            // the constructor's (text) array type is dropped, the values are typed by the other operand
             return converted && ValueNode.create(converted.value);
         }
         return undefined;
+    }
+
+    /**
+     * The elements of an array constructor of values as the (PostgreSQL) dialect builds them:
+     * `ARRAY[v]` (`buildArrayContains`) and `CAST(ARRAY[v1, v2, ...] AS type[])` (`buildArrayValue`);
+     * `undefined` if the node is anything else, e.g. has elements that aren't values.
+     */
+    private getArrayConstructorValues(node: OperationNode): unknown[] | undefined {
+        const constructor = CastNode.is(node) ? node.expression : node;
+        if (
+            !RawNode.is(constructor) ||
+            constructor.sqlFragments.length !== 2 ||
+            constructor.sqlFragments[0] !== 'ARRAY[' ||
+            constructor.sqlFragments[1] !== ']' ||
+            constructor.parameters.length !== 1
+        ) {
+            return undefined;
+        }
+        const values: unknown[] = [];
+        // a single value, or values joined by `sql.join`: a raw node interleaving them with `,` raw nodes
+        const collect = (element: OperationNode): boolean => {
+            if (ValueNode.is(element)) {
+                values.push(element.value);
+                return true;
+            }
+            return (
+                RawNode.is(element) &&
+                element.sqlFragments.every((fragment) => fragment === '' || fragment === ',') &&
+                element.parameters.every(collect)
+            );
+        };
+        return collect(constructor.parameters[0]!) ? values : undefined;
     }
 
     protected override transformFunction(node: FunctionNode, queryId?: QueryId) {
@@ -472,16 +513,24 @@ export class QueryNameMapper extends OperationNodeTransformer {
         if (!conversion) {
             return super.transformFunction(node, queryId);
         }
-        // an enum conversion created by `QueryUtils.enumName` (not optimized away by
-        // `optimizeEnumComparison`); the operand is mapped first (column names)
+        // an enum conversion created by `BaseCrudDialect.buildEnumName` (not optimized away by
+        // `optimizeEnumComparison`) yields member names as text; the operand is mapped first (column names)
         const operand = this.transformNode(conversion.operand, queryId);
         const { toName } = getEnumValueMappings(this.schema, conversion.enumType);
-        return (
-            Object.keys(toName).length > 0 ? this.buildEnumMapping(operand, toName, conversion.array) : operand
-        ) as any;
+        if (Object.keys(toName).length > 0) {
+            return this.buildEnumMapping(operand, toName, conversion.array) as any;
+        }
+        // names are the database values, only the (native enum) type is changed; enum arrays are only
+        // supported on PostgreSQL
+        const eb = expressionBuilder();
+        const text = conversion.array
+            ? eb.cast(new ExpressionWrapper(operand), sql.raw('text[]'))
+            : this.dialect.castText(new ExpressionWrapper(operand));
+        return text.toOperationNode() as any;
     }
 
-    // builds `CASE WHEN x = 'from' THEN 'to' ... ELSE x END` (applied to each element for arrays)
+    // builds `CASE WHEN x = 'from' THEN 'to' ... ELSE x END` (applied to each element for arrays, keeping a
+    // NULL array NULL)
     private buildEnumMapping(operand: OperationNode, mapping: Readonly<Record<string, string>>, array: boolean) {
         const eb = expressionBuilder();
         // for arrays, the CASE is applied to each element `t` of the unnested array
@@ -498,7 +547,11 @@ export class QueryNameMapper extends OperationNodeTransformer {
         if (!array) {
             return caseNode;
         }
-        return RawNode.create(['ARRAY(SELECT ', ' FROM unnest(', ') AS t)'], [caseNode, operand]);
+        // `ARRAY(SELECT ...)` alone would turn a NULL array into an empty one
+        return RawNode.create(
+            ['CASE WHEN ', ' IS NULL THEN NULL ELSE ARRAY(SELECT ', ' FROM unnest(', ') AS t) END'],
+            [operand, caseNode, operand],
+        );
     }
 
     protected override transformUpdateQuery(node: UpdateQueryNode, queryId?: QueryId) {

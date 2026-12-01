@@ -172,6 +172,69 @@ model Post {
         it('array field equals auth() array member', async () => {
             await expect(readIds('statuses == auth().statuses', true)).resolves.toEqual([]);
         });
+
+        it('array function with two array fields', async () => {
+            await expect(readIds('hasSome(statuses, statuses)', true)).resolves.toEqual([1, 2, 3]);
+        });
+
+        it('auth() array member has enum literal', async () => {
+            await expect(readIds('has(auth().statuses, ACTIVE)', true)).resolves.toEqual([1, 2, 3]);
+        });
+
+        it('auth() array member has enum literal (negative)', async () => {
+            await expect(readIds('has(auth().statuses, CANCELLED)', true)).resolves.toEqual([]);
+        });
+
+        it('auth() array member has field', async () => {
+            await expect(readIds('has(auth().statuses, status)', true)).resolves.toEqual([1, 2]);
+        });
+
+        it('isEmpty of auth() array member', async () => {
+            await expect(readIds('isEmpty(auth().statuses)', true)).resolves.toEqual([]);
+        });
+
+        it('field of an enum without @map in auth() String array member', async () => {
+            const db = await createPolicyTestClient(
+                `
+enum S {
+    DRAFT
+    ACTIVE
+}
+type Auth {
+    id    Int
+    roles String[]
+    @@auth
+}
+model Post {
+    id     Int @id
+    status S
+    @@allow('create', true)
+    @@allow('read', status in auth().roles)
+}
+`,
+                { provider: 'postgresql' },
+            );
+            await db.$unuseAll().post.create({ data: { id: 1, status: 'ACTIVE' } });
+            await db.$unuseAll().post.create({ data: { id: 2, status: 'DRAFT' } });
+            await expect(db.$setAuth({ id: 1, roles: ['ACTIVE'] }).post.findMany()).resolves.toMatchObject([{ id: 1 }]);
+        });
+    });
+
+    it('enum value mapped to a special property name', async () => {
+        const db = await createPolicyTestClient(`
+enum S {
+    DRAFT
+    ACTIVE @map('__proto__')
+}
+model Post {
+    id     Int @id
+    status S
+    @@allow('all', status == ACTIVE)
+}
+`);
+        await db.$unuseAll().post.create({ data: { id: 1, status: 'ACTIVE' } });
+        await db.$unuseAll().post.create({ data: { id: 2, status: 'DRAFT' } });
+        await expect(db.post.findMany()).resolves.toEqual([{ id: 1, status: 'ACTIVE' }]);
     });
 
     // Strings compared with enums hold member names, like in ORM filters and validation
@@ -325,9 +388,61 @@ model Post {
         });
     });
 
+    // enums read from the create/`before()` input rows are text, enum arrays `text[]`
+    describe.runIf(process.env['TEST_DB_PROVIDER'] === 'postgresql')('input enum arrays', () => {
+        const inputSchema = (mapped: boolean, rules: string) => `
+enum S {
+    A ${mapped ? "@map('s_a')" : ''}
+    B ${mapped ? "@map('s_b')" : ''}
+}
+
+model User {
+    id     Int    @id
+    status S
+    posts  Post[]
+    @@allow('all', true)
+}
+
+model Post {
+    id       Int  @id
+    status   S
+    statuses S[]
+    authorId Int
+    author   User @relation(fields: [authorId], references: [id])
+    ${rules}
+}
+`;
+
+        it.each([false, true])('relation field in create input enum array (mapped: %s)', async (mapped) => {
+            const db = await createPolicyTestClient(
+                inputSchema(mapped, `@@allow('read', true)\n    @@allow('create', author.status in statuses)`),
+                { provider: 'postgresql' },
+            );
+            await db.$unuseAll().user.create({ data: { id: 1, status: 'A' } });
+            await expect(
+                db.post.create({ data: { id: 1, status: 'A', statuses: ['A'], authorId: 1 } }),
+            ).resolves.toBeTruthy();
+            await expect(
+                db.post.create({ data: { id: 2, status: 'A', statuses: ['B'], authorId: 1 } }),
+            ).toBeRejectedByPolicy();
+        });
+
+        it.each([false, true])('field in before() enum array (mapped: %s)', async (mapped) => {
+            const db = await createPolicyTestClient(
+                inputSchema(mapped, `@@allow('all', true)\n    @@deny('post-update', !(status in before().statuses))`),
+                { provider: 'postgresql' },
+            );
+            await db.$unuseAll().user.create({ data: { id: 1, status: 'A' } });
+            await db.$unuseAll().post.create({ data: { id: 1, status: 'A', statuses: ['A'], authorId: 1 } });
+            await expect(db.post.update({ where: { id: 1 }, data: { status: 'A' } })).resolves.toBeTruthy();
+            await expect(db.post.update({ where: { id: 1 }, data: { status: 'B' } })).toBeRejectedByPolicy();
+        });
+    });
+
     // enum fields are converted to member names for comparisons, which the ORM turns back into
     // comparisons of database values in the common shapes so that they stay index-friendly
-    describe('index-friendly comparisons', () => {
+    // (on PostgreSQL also for enums without `@map`, which are converted from native enum types to text)
+    describe.each([true, false])('index-friendly comparisons (mapped: %s)', (mapped) => {
         const isPg = process.env['TEST_DB_PROVIDER'] === 'postgresql';
 
         async function whereClause(rule: string) {
@@ -335,8 +450,8 @@ model Post {
             const db = await createPolicyTestClient(
                 `
 enum S {
-    DRAFT  @map('st_draft')
-    ACTIVE @map('st_active')
+    DRAFT  ${mapped ? "@map('st_draft')" : ''}
+    ACTIVE ${mapped ? "@map('st_active')" : ''}
 }
 model User {
     id       Int @id
@@ -377,7 +492,7 @@ model Post {
             'status == prev',
             'status == null',
         ])('%s', async (rule) => {
-            await expect(whereClause(rule)).resolves.not.toMatch(/case when/i);
+            await expect(whereClause(rule)).resolves.not.toMatch(/case when|cast\(/i);
         });
 
         it
@@ -391,11 +506,20 @@ model Post {
                 'hasEvery(statuses, [ACTIVE])',
                 'statuses == auth().statuses',
             ])('%s', async (rule) => {
-            await expect(whereClause(rule)).resolves.not.toMatch(/case when|unnest/i);
+            await expect(whereClause(rule)).resolves.not.toMatch(/case when|unnest|cast\(/i);
         });
 
         it('compares by names otherwise', async () => {
-            await expect(whereClause('status == label')).resolves.toMatch(/case when/i);
+            const where = await whereClause('status == label');
+            if (mapped) {
+                expect(where).toMatch(/case when/i);
+            } else if (isPg) {
+                // a native enum is compared as text
+                expect(where).toMatch(/cast\("Post"\."status" as text\)/i);
+            } else {
+                // stored as text, compared as is
+                expect(where).not.toMatch(/case when|cast\(/i);
+            }
         });
     });
 
@@ -537,5 +661,97 @@ model Post extends Asset {
             await raw.post.create({ data: { id: 3, status: 'CANCELLED', label: 'st_active', title: 'c' } });
             await expect(db.post.findMany()).resolves.toMatchObject([{ id: 1, status: 'ACTIVE' }]);
         });
+    });
+
+    it.each([true, false])('check() of a create rule on stored rows (mapped: %s)', async (mapped) => {
+        // the related list's create rule is evaluated against its stored row, not create input
+        const db = await createPolicyTestClient(`
+enum S {
+    A ${mapped ? "@map('a')" : ''}
+    B ${mapped ? "@map('b')" : ''}
+}
+model Space {
+    id            Int    @id
+    defaultStatus S
+    lists         List[]
+    @@allow('all', true)
+}
+model List {
+    id      Int    @id
+    status  S
+    spaceId Int
+    space   Space  @relation(fields: [spaceId], references: [id])
+    todos   Todo[]
+    @@allow('read', true)
+    @@allow('create', status == space.defaultStatus)
+}
+model Todo {
+    id     Int  @id
+    listId Int
+    list   List @relation(fields: [listId], references: [id])
+    @@allow('read', true)
+    @@allow('create', check(list))
+}
+`);
+        const raw = db.$unuseAll();
+        await raw.space.create({ data: { id: 1, defaultStatus: 'A' } });
+        await raw.list.create({ data: { id: 1, status: 'A', spaceId: 1 } });
+        await raw.list.create({ data: { id: 2, status: 'B', spaceId: 1 } });
+        await expect(db.todo.create({ data: { id: 1, listId: 1 } })).resolves.toMatchObject({ id: 1 });
+        await expect(db.todo.create({ data: { id: 2, listId: 2 } })).toBeRejectedByPolicy();
+    });
+
+    it('computed enum fields are compared as they are computed', async () => {
+        // the ORM takes what a computed field's expression yields as member names
+        const db = await createPolicyTestClient(
+            `
+enum S {
+    A @map('a')
+    B @map('b')
+}
+model Post {
+    id      Int @id
+    derived S   @computed
+    @@allow('create', true)
+    @@allow('read', derived == A)
+}
+`,
+            { computedFields: { Post: { derived: (eb: any) => eb.val('A') } } } as any,
+        );
+        await db.$unuseAll().post.create({ data: { id: 1 } });
+        await expect(db.$unuseAll().post.findMany({ where: { derived: 'A' } })).resolves.toHaveLength(1);
+        await expect(db.post.findMany()).resolves.toMatchObject([{ id: 1, derived: 'A' }]);
+    });
+
+    it.runIf(process.env['TEST_DB_PROVIDER'] === 'postgresql')('NULL enum arrays stay NULL', async () => {
+        const db = await createPolicyTestClient(
+            `
+enum S {
+    A @map('a')
+    B @map('b')
+}
+model Org {
+    id      Int    @id
+    allowed S[]
+    posts   Post[]
+    @@allow('all', true)
+}
+model Post {
+    id    Int @id
+    roles S[]
+    orgId Int
+    org   Org @relation(fields: [orgId], references: [id])
+    @@allow('all', true)
+    // compared with a subquery, so the array is converted to names
+    @@deny('read', !hasSome(roles, org.allowed))
+}
+`,
+            { provider: 'postgresql' },
+        );
+        const raw = db.$unuseAll();
+        await raw.org.create({ data: { id: 1, allowed: ['A'] } });
+        await raw.$qb.insertInto('Post').values({ id: 1, orgId: 1, roles: null }).execute();
+        // `hasSome(NULL, ...)` is NULL, so the deny doesn't apply
+        await expect(db.post.findMany()).resolves.toHaveLength(1);
     });
 });

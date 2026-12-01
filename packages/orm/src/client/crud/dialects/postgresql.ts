@@ -83,6 +83,11 @@ export class PostgresCrudDialect<Schema extends SchemaDef> extends LateralJoinDi
         return 'postgresql' as const;
     }
 
+    // enum columns have native enum types, which don't compare with text
+    protected override get enumsComparableWithText() {
+        return false;
+    }
+
     private overrideTypeParsers() {
         if (this.options.fixPostgresTimezone !== false && !PostgresCrudDialect.typeParserOverrideApplied) {
             PostgresCrudDialect.typeParserOverrideApplied = true;

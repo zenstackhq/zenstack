@@ -389,6 +389,63 @@ describe('applyMutation', () => {
 
             expect(result?.[0]).toHaveProperty('userId', 'user-123');
         });
+
+        it('keeps a connected foreign key over its default', async () => {
+            const schema = createSchema({
+                Post: {
+                    name: 'Post',
+                    fields: {
+                        id: createField('id', 'String'),
+                        // the relation is declared before its foreign key, which has a default
+                        user: {
+                            name: 'user',
+                            type: 'User',
+                            optional: false,
+                            relation: {
+                                fields: ['userId'],
+                                references: ['id'],
+                                opposite: 'posts',
+                            },
+                        },
+                        userId: {
+                            name: 'userId',
+                            type: 'String',
+                            optional: false,
+                            attributes: [{ name: '@default', args: [{ value: { kind: 'literal', value: 'nobody' } }] }],
+                        },
+                    },
+                    uniqueFields: {},
+                    idFields: ['id'],
+                },
+                User: {
+                    name: 'User',
+                    fields: {
+                        id: createField('id', 'String'),
+                        posts: {
+                            name: 'posts',
+                            type: 'Post',
+                            optional: false,
+                            relation: { opposite: 'user' },
+                        },
+                    },
+                    uniqueFields: {},
+                    idFields: ['id'],
+                },
+            });
+
+            const result = await applyMutation(
+                'Post',
+                'findMany',
+                [],
+                'Post',
+                'create',
+                { data: { user: { connect: { id: 'user-123' } } } },
+                schema,
+                undefined,
+            );
+
+            expect(result?.[0]).toHaveProperty('userId', 'user-123');
+        });
     });
 
     describe('createMany mutations', () => {

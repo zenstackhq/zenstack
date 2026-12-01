@@ -216,8 +216,9 @@ function createMutate(
             }
 
             const defaultArg = defaultAttr?.args?.[0]?.value;
-            if (defaultArg?.kind === 'literal' || defaultArg?.kind === 'enum') {
-                // other default value (enum defaults carry member names)
+            // other default value (enum defaults carry member names), unless already set, e.g. a foreign
+            // key assigned by a `connect` of a relation declared before it
+            if ((defaultArg?.kind === 'literal' || defaultArg?.kind === 'enum') && insert[name] === undefined) {
                 insert[name] = defaultArg.value;
             }
         }

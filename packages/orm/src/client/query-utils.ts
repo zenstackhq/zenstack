@@ -333,8 +333,9 @@ export function getEnumValueMappings(schema: SchemaDef, enumType: string): EnumV
     }
     let mappings = schemaCache.get(enumType);
     if (!mappings) {
-        const toDbValue: Record<string, string> = {};
-        const toName: Record<string, string> = {};
+        // null prototypes, so that any member name or database value (e.g. `__proto__`) is an own key
+        const toDbValue: Record<string, string> = Object.create(null);
+        const toName: Record<string, string> = Object.create(null);
         for (const [name, field] of Object.entries(getEnum(schema, enumType)?.fields ?? {})) {
             const mapArg = field.attributes?.find((attr) => attr.name === '@map')?.args?.find((a) => a.name === 'name');
             const mapped = mapArg ? ExpressionUtils.getLiteralValue(mapArg.value) : undefined;
@@ -354,7 +355,7 @@ export function getEnumValueMappings(schema: SchemaDef, enumType: string): EnumV
 const ENUM_NAME_FUNCTION = '$zen$enum_name';
 
 /**
- * An enum conversion created by {@link enumName}.
+ * An enum conversion created by {@link wrapEnumConversion}.
  */
 export type EnumConversion = {
     enumType: string;
@@ -366,18 +367,11 @@ export type EnumConversion = {
 };
 
 /**
- * Wraps an expression yielding enum values in database representation (e.g. an enum column) so that
- * it's resolved to the corresponding member names when the query is executed. The name mapper turns
- * comparisons between such an expression and values (or another such expression of the same enum)
- * back into comparisons of database values, so they stay index-friendly.
- *
- * Returns `operand` unchanged if the enum has no `@map`-ed members, since names and database values
- * are then the same.
+ * Wraps an expression yielding enum values in database representation (e.g. an enum column) in a
+ * conversion to the corresponding member names, as text, resolved by the name mapper when the query is
+ * executed. Use `BaseCrudDialect.buildEnumName` instead, which skips the conversion when it's a no-op.
  */
-export function enumName(schema: SchemaDef, enumType: string, operand: OperationNode, array = false) {
-    if (Object.keys(getEnumValueMappings(schema, enumType).toDbValue).length === 0) {
-        return operand;
-    }
+export function wrapEnumConversion(enumType: string, operand: OperationNode, array = false) {
     return FunctionNode.create(ENUM_NAME_FUNCTION, [
         ValueNode.createImmediate(enumType),
         ValueNode.createImmediate(array),
@@ -386,7 +380,7 @@ export function enumName(schema: SchemaDef, enumType: string, operand: Operation
 }
 
 /**
- * If the node was created by {@link enumName}, returns the conversion it describes.
+ * If the node was created by {@link wrapEnumConversion}, returns the conversion it describes.
  */
 export function unwrapEnumConversion(node: OperationNode): EnumConversion | undefined {
     if (!FunctionNode.is(node) || node.func !== ENUM_NAME_FUNCTION) {
