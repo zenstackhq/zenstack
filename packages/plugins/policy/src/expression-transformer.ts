@@ -1076,19 +1076,22 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
                         ColumnNode.create(fk),
                         TableNode.create(context.alias ?? fromModel),
                     );
+                    let pkRef: OperationNode = ReferenceNode.create(
+                        ColumnNode.create(pk),
+                        TableNode.create(relationAlias),
+                    );
                     if (relationFieldDef.originModel && relationFieldDef.originModel !== fromModel) {
+                        // the fk is looked up like other inherited fields, which yields enum member names,
+                        // so the referenced key is compared by names too
                         fkRef = this.buildDelegateBaseFieldSelect(
                             fromModel,
                             context.alias ?? fromModel,
                             fk,
                             relationFieldDef.originModel,
                         );
+                        pkRef = this.asEnumName(QueryUtils.requireField(this.schema, relationModel, pk), pkRef);
                     }
-                    return BinaryOperationNode.create(
-                        fkRef,
-                        OperatorNode.create('='),
-                        ReferenceNode.create(ColumnNode.create(pk), TableNode.create(relationAlias)),
-                    );
+                    return BinaryOperationNode.create(fkRef, OperatorNode.create('='), pkRef);
                 }),
             );
         } else {

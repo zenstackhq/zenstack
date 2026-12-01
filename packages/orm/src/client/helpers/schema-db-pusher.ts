@@ -294,7 +294,9 @@ export class SchemaDbPusher<Schema extends SchemaDef> {
     private mapFieldType(fieldDef: FieldDef) {
         if (this.schema.enums?.[fieldDef.type]) {
             if (this.schema.provider.type === 'postgresql') {
-                return fieldDef.array ? sql`${sql.ref(fieldDef.type)}[]` : sql.ref(fieldDef.type);
+                // the enum's type is created under its mapped name (see `push`)
+                const typeRef = sql.ref(this.getEnumName(this.schema.enums[fieldDef.type]!));
+                return fieldDef.array ? sql`${typeRef}[]` : typeRef;
             } else if (this.schema.provider.type === 'mysql') {
                 // MySQL requires inline ENUM definition
                 const enumDef = this.schema.enums[fieldDef.type]!;

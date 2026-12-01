@@ -754,4 +754,62 @@ model Post {
         // `hasSome(NULL, ...)` is NULL, so the deny doesn't apply
         await expect(db.post.findMany()).resolves.toHaveLength(1);
     });
+
+    it.each([true, false])('relation through an inherited enum foreign key (mapped: %s)', async (mapped) => {
+        const db = await createPolicyTestClient(`
+enum Code {
+    X ${mapped ? "@map('x')" : ''}
+    Y ${mapped ? "@map('y')" : ''}
+}
+model User {
+    id     Int     @id
+    code   Code    @unique
+    assets Asset[]
+    @@allow('all', true)
+}
+model Asset {
+    id        Int    @id
+    ownerCode Code
+    owner     User   @relation(fields: [ownerCode], references: [code])
+    type      String
+    @@delegate(type)
+    @@allow('create', true)
+}
+model Post extends Asset {
+    title String
+    @@allow('read', owner.id == 1)
+}
+`);
+        const raw = db.$unuseAll();
+        await raw.user.create({ data: { id: 1, code: 'X' } });
+        await raw.user.create({ data: { id: 2, code: 'Y' } });
+        await raw.post.create({ data: { id: 1, ownerCode: 'X', title: 'a' } });
+        await raw.post.create({ data: { id: 2, ownerCode: 'Y', title: 'b' } });
+        await expect(db.post.findMany()).resolves.toMatchObject([{ id: 1 }]);
+    });
+
+    it.runIf(process.env['TEST_DB_PROVIDER'] === 'postgresql')('enum types with @@map', async () => {
+        // the enum's type is created under its mapped name
+        const db = await createPolicyTestClient(
+            `
+enum S {
+    A @map('a')
+    B @map('b')
+    @@map('db_s')
+}
+model Post {
+    id       Int @id
+    status   S
+    statuses S[]
+    @@allow('create', true)
+    @@allow('read', status == A && B in statuses)
+}
+`,
+            { provider: 'postgresql' },
+        );
+        const raw = db.$unuseAll();
+        await raw.post.create({ data: { id: 1, status: 'A', statuses: ['B'] } });
+        await raw.post.create({ data: { id: 2, status: 'A', statuses: ['A'] } });
+        await expect(db.post.findMany()).resolves.toMatchObject([{ id: 1, status: 'A', statuses: ['B'] }]);
+    });
 });
