@@ -238,7 +238,7 @@ describe('Client raw query tests', () => {
             const touch = definePlugin({
                 id: 'touch',
                 onEntityMutation: {
-                    User: {
+                    $all: {
                         beforeEntityMutation: async ({ client: hookClient }) => {
                             if (++calls > 3) {
                                 throw new Error('hook recursion');

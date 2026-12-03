@@ -107,11 +107,21 @@ class TransactionConnectionProvider implements ConnectionProvider {
         consumer: (connection: DatabaseConnection) => Promise<T>,
         options?: AbortableOperationOptions,
     ): Promise<T> {
+        this.assertNotEnded();
+        invariant(this.transactionExecutor, 'transaction has not started');
+        return this.transactionExecutor.provideConnection((connection) => {
+            // check again once the connection is ours: a request queued behind a running query can
+            // start after the transaction ended, and Kysely commits or rolls back without waiting for
+            // the queue
+            this.assertNotEnded();
+            return consumer(connection);
+        }, options);
+    }
+
+    private assertNotEnded() {
         if (this.endedAs) {
             throw new Error(`Transaction is already ${this.endedAs}`);
         }
-        invariant(this.transactionExecutor, 'transaction has not started');
-        return this.transactionExecutor.provideConnection(consumer, options);
     }
 }
 
