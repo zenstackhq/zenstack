@@ -115,8 +115,18 @@ export const zenstackAdapter = <Schema extends SchemaDef>(db: ClientContract<Sch
             }
 
             // plain filter on the id field(s) of `row`, usable in any `where`
-            const getIdFilter = (model: string, row: Record<string, unknown>) =>
-                Object.fromEntries(QueryUtils.requireIdFields(db.$schema, model).map((f) => [f, row[f]]));
+            // throws if `row` lacks an id field (e.g. one omitted by the client's `omit` option): the ORM drops
+            // `undefined` from a `where`, so the filter would silently match more rows than `row`
+            const getIdFilter = (model: string, row: Record<string, unknown>) => {
+                const idFields = QueryUtils.requireIdFields(db.$schema, model);
+                const missing = idFields.filter((f) => row[f] === undefined);
+                if (missing.length > 0) {
+                    throw new BetterAuthError(
+                        `Id field(s) ${missing.join(', ')} of model ${model} are missing from the loaded row. Make sure they are not omitted.`,
+                    );
+                }
+                return Object.fromEntries(idFields.map((f) => [f, row[f]]));
+            };
 
             // unique `where` that selects `row` by its id field(s); a compound id goes under its unique key name
             // (`a_b` by default, or the name given in `@@id(..., name: ...)`), as `update()`/`delete()` require
@@ -278,7 +288,8 @@ export const zenstackAdapter = <Schema extends SchemaDef>(db: ClientContract<Sch
                             data,
                         });
                         if (count === 0) return null;
-                        return txModelDb.findFirst({ where: idFilter as any });
+                        // `set` may have changed the id
+                        return txModelDb.findFirst({ where: getIdFilter(model, { ...found, ...set }) as any });
                     });
                 },
 

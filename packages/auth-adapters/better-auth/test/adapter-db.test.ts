@@ -332,6 +332,22 @@ describe('ZenStack Better Auth adapter with a database', () => {
             await expect(db.oneTimeToken.findUnique({ where: { id: row!.id } })).resolves.toBeNull();
         });
 
+        it('throws without deleting anything when the client omits the id field', async () => {
+            await db.oneTimeToken.create({
+                data: { id: 'ott-1', identifier: 'same', value: 'a', expiresAt: future() },
+            });
+            await db.oneTimeToken.create({
+                data: { id: 'ott-2', identifier: 'same', value: 'b', expiresAt: future() },
+            });
+            const omitDb = db.$setOptions({ ...db.$options, omit: { oneTimeToken: { id: true } } });
+            const omitAdapter = zenstackAdapter(omitDb, { provider: 'sqlite' })(authOptions);
+
+            await expect(
+                omitAdapter.consumeOne({ model: 'oneTimeToken', where: [{ field: 'identifier', value: 'same' }] }),
+            ).rejects.toThrow(/id/i);
+            await expect(db.oneTimeToken.count()).resolves.toBe(2);
+        });
+
         it('keeps the row and returns null when the guard does not match', async () => {
             await db.oneTimeToken.create({
                 data: { id: 'ott-1', identifier: 'verify', value: 'v', expiresAt: new Date(Date.now() - 60_000) },
@@ -440,6 +456,17 @@ describe('ZenStack Better Auth adapter with a database', () => {
                     increment: { remaining: 3 },
                 }),
             ).resolves.toMatchObject({ remaining: 5 });
+        });
+
+        it('returns the updated row when set changes its id', async () => {
+            await expect(
+                adapter.incrementOne({
+                    model: 'usageCounter',
+                    where: [{ field: 'id', value: 'counter-1' }],
+                    increment: { remaining: 1 },
+                    set: { id: 'counter-renamed' },
+                }),
+            ).resolves.toMatchObject({ id: 'counter-renamed', remaining: 3 });
         });
 
         it('updates only one of several rows matching a non-unique where', async () => {
