@@ -1,4 +1,5 @@
 import { createTestClient } from '@zenstackhq/testtools';
+import { sql } from 'kysely';
 import { expect, it } from 'vitest';
 
 // https://github.com/zenstackhq/zenstack/issues/2926
@@ -72,7 +73,7 @@ it('keeps computed enum names when packing a delegate descendant', async () => {
         `,
         {
             computedFields: {
-                Document: { status: (eb: any) => eb.cast(eb.val('ACTIVE'), 'text') },
+                Document: { status: () => sql`'ACTIVE'` },
             },
         },
     );
