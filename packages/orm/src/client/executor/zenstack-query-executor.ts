@@ -113,6 +113,22 @@ export class ZenStackQueryExecutor extends DefaultQueryExecutor {
         return this.nameMapper;
     }
 
+    /**
+     * Whether this executor skips entity mutation hooks, as the executor of the client given to those
+     * hooks does. Clients derived from such a client keep skipping them.
+     */
+    get mutationHooksSuppressed() {
+        return this.suppressMutationHooks;
+    }
+
+    /**
+     * Binds this executor to the client proxy its client's constructor returns. The constructor
+     * creates the executor before the proxy exists, so it can only pass the raw client.
+     */
+    bindClient(client: ClientImpl) {
+        this.client = client;
+    }
+
     private get kysely() {
         return this.client.$qb;
     }
