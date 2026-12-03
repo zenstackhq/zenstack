@@ -96,8 +96,9 @@ export class ZenStackQueryExecutor extends DefaultQueryExecutor {
         // otherwise every derived executor rebuilds whole-schema state. See issue #2773.
         this.nameMapper =
             nameMapper ??
-            (client.$schema.provider.type === 'postgresql' || // postgres queries need to be schema-qualified
-            schemaHasMappedNames(client.$schema)
+            // postgres queries need to be schema-qualified; mapped names need mapping. The enum conversions
+            // made by `BaseCrudDialect.buildEnumName` rely on these conditions too.
+            (client.$schema.provider.type === 'postgresql' || schemaHasMappedNames(client.$schema)
                 ? new QueryNameMapper(client.$contract)
                 : undefined);
 
