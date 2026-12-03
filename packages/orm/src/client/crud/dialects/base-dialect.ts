@@ -1773,6 +1773,7 @@ export abstract class BaseCrudDialect<Schema extends SchemaDef> {
         if (options.enumNamesMaterialized) return ref;
         const fieldDef = requireField(this.schema, model, field);
         if (
+            !fieldDef.computed &&
             isEnum(this.schema, fieldDef.type) &&
             Object.keys(getEnumValueMappings(this.schema, fieldDef.type).toName).length > 0
         ) {

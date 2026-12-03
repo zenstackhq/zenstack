@@ -51,3 +51,37 @@ it('returns enum member names for selected relations', async () => {
         await client.$disconnect();
     }
 });
+
+it('keeps computed enum names when packing a delegate descendant', async () => {
+    const client = await createTestClient(
+        `
+        enum Status {
+            DRAFT @map('ACTIVE')
+            ACTIVE @map('published')
+        }
+
+        model Entry {
+            id Int @id
+            kind String
+            @@delegate(kind)
+        }
+
+        model Document extends Entry {
+            status Status @computed
+        }
+        `,
+        {
+            computedFields: {
+                Document: { status: (eb: any) => eb.cast(eb.val('ACTIVE'), 'text') },
+            },
+        },
+    );
+
+    try {
+        await client.document.create({ data: { id: 1 } });
+        await expect(client.document.findUnique({ where: { id: 1 } })).resolves.toMatchObject({ status: 'ACTIVE' });
+        await expect(client.entry.findUnique({ where: { id: 1 } })).resolves.toMatchObject({ status: 'ACTIVE' });
+    } finally {
+        await client.$disconnect();
+    }
+});
