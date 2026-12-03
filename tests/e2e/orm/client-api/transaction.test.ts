@@ -232,6 +232,36 @@ describe('Client raw query tests', () => {
             expect(calls).toEqual(['InsertQueryNode', 'create']);
         });
 
+        it('entity mutation hooks writing through a client derived from their client do not fire again', async () => {
+            await client.user.create({ data: { id: 'u1', email: 'u1@test.com' } });
+            let calls = 0;
+            const touch = definePlugin({
+                id: 'touch',
+                onEntityMutation: {
+                    User: {
+                        beforeEntityMutation: async ({ client: hookClient }) => {
+                            if (++calls > 3) {
+                                throw new Error('hook recursion');
+                            }
+                            await (hookClient as any)
+                                .$setAuth({ id: 'u1' })
+                                .user.update({ where: { id: 'u1' }, data: { age: calls } });
+                        },
+                    },
+                },
+            });
+            const db = client.$use(touch);
+
+            await db.$transaction(async (tx) => {
+                await tx.user.update({ where: { id: 'u1' }, data: { name: 'x' } });
+            });
+            expect(calls).toBe(1);
+
+            calls = 0;
+            await db.user.update({ where: { id: 'u1' }, data: { name: 'y' } });
+            expect(calls).toBe(1);
+        });
+
         it('onKyselyQuery hooks get a client with model accessors and plugin members', async () => {
             const seen: string[] = [];
             const inspector = definePlugin({

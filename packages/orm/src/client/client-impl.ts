@@ -68,6 +68,10 @@ function getExecutorNameMapper(executor: QueryExecutor | undefined) {
     return executor instanceof ZenStackQueryExecutor ? executor.getNameMapper() : undefined;
 }
 
+function isMutationHooksSuppressed(executor: QueryExecutor | undefined) {
+    return executor instanceof ZenStackQueryExecutor && executor.mutationHooksSuppressed;
+}
+
 /**
  * Provides the connection of a transaction started by `$transaction` to the clients derived from its
  * transaction client. Once the transaction has ended it fails like Kysely's transaction executor, so a
@@ -112,13 +116,6 @@ class TransactionConnectionProvider implements ConnectionProvider {
 }
 
 /**
- * Maps a raw client to the proxy its constructor returns. Code holding the raw client (the query
- * executor a client builds for itself) uses it to hand out a client with model accessors and
- * plugin-provided members.
- */
-const clientProxies = new WeakMap<ClientImpl, ClientImpl>();
-
-/**
  * ZenStack ORM client.
  */
 export const ZenStackClient = function <Schema extends SchemaDef>(
@@ -160,13 +157,17 @@ export class ClientImpl {
 
         this.validateOptions(baseClient, options);
 
+        // the query executor this constructor builds, when none is passed in; it's bound to the
+        // client proxy once that exists
+        let ownExecutor: ZenStackQueryExecutor | undefined;
+
         // here we use kysely's props constructor so we can pass a custom query executor
         if (baseClient) {
             this.kyselyProps = {
                 ...baseClient.kyselyProps,
                 executor:
                     executor ??
-                    new ZenStackQueryExecutor(
+                    (ownExecutor = new ZenStackQueryExecutor(
                         this,
                         baseClient.kyselyProps.driver as ZenStackDriver,
                         baseClient.kyselyProps.dialect.createQueryCompiler(),
@@ -177,7 +178,9 @@ export class ClientImpl {
                             ? (baseClient.transactionConnection ?? baseClient.$qb.getExecutor())
                             : new DefaultConnectionProvider(baseClient.kyselyProps.driver),
                         [],
-                        false,
+                        // a client derived from the client given to entity mutation hooks must not
+                        // trigger those hooks again, or a hook writing through it recurses
+                        isMutationHooksSuppressed(baseClient.kyselyProps.executor),
                         // A name mapper is derived purely from `$schema` and `$options`, so it can be
                         // reused when neither changed - which is the case for derived clients like the
                         // one `$transaction` creates. Rebuilding it is O(models x fields). See #2773.
@@ -186,7 +189,7 @@ export class ClientImpl {
                         baseClient.$schema === schema && baseClient.$options === options
                             ? getExecutorNameMapper(baseClient.kyselyProps.executor)
                             : undefined,
-                    ),
+                    )),
             };
             this.kyselyRaw = baseClient.kyselyRaw;
             this.auth = baseClient.auth;
@@ -208,7 +211,9 @@ export class ClientImpl {
                 },
                 dialect: options.dialect,
                 driver,
-                executor: executor ?? new ZenStackQueryExecutor(this, driver, compiler, adapter, connectionProvider),
+                executor:
+                    executor ??
+                    (ownExecutor = new ZenStackQueryExecutor(this, driver, compiler, adapter, connectionProvider)),
             };
 
             // raw kysely instance with default executor
@@ -232,7 +237,10 @@ export class ClientImpl {
             new InputValidator(this as any, { enabled: this.$options.validateInput !== false });
 
         const proxy = createClientProxy(this);
-        clientProxies.set(this, proxy);
+        // The executor built above was bound to the raw client, which lacks model accessors and
+        // plugin-provided members; hand the proxy to it so its hooks get the full client. A
+        // passed-in executor is bound by whoever created it.
+        ownExecutor?.bindClient(proxy);
         return proxy;
     }
 
@@ -654,8 +662,7 @@ export class ClientImpl {
      * keeps the model accessors.
      */
     get $contract(): ClientContract<SchemaDef> {
-        // `this` is the raw client when called from its own query executor
-        return (clientProxies.get(this) ?? this) as unknown as ClientContract<SchemaDef>;
+        return this as unknown as ClientContract<SchemaDef>;
     }
 
     $setOptions<Options extends ClientOptions<SchemaDef>>(options: Options): ClientContract<SchemaDef, Options> {
