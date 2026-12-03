@@ -992,7 +992,8 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
             return;
         }
 
-        const filter = this.buildPolicyFilter(mutationModel, undefined, 'create');
+        // the filter is evaluated against the input rows (see `enforcePreCreatePolicyForRows`)
+        const filter = this.buildPolicyFilter(mutationModel, undefined, 'create', { createInput: true });
         if (isTrueNode(filter)) {
             return;
         }
@@ -1274,7 +1275,17 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
         return InsertQueryNode.is(node) || UpdateQueryNode.is(node) || DeleteQueryNode.is(node);
     }
 
-    buildPolicyFilter(model: string, alias: string | undefined, operation: CRUD_EXT): OperationNode {
+    /**
+     * Builds the filter for the model's policies for the operation. With `createInput`, the model's
+     * fields are read from the input rows of a create (see `enforcePreCreatePolicyForRows`) rather than
+     * from stored rows.
+     */
+    buildPolicyFilter(
+        model: string,
+        alias: string | undefined,
+        operation: CRUD_EXT,
+        { createInput = false }: { createInput?: boolean } = {},
+    ): OperationNode {
         // first check if it's a many-to-many join table, and if so, handle specially
         const m2mFilter = this.getModelPolicyFilterForManyToManyJoinTable(model, alias, operation);
         if (m2mFilter) {
@@ -1285,11 +1296,11 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
 
         const allows = policies
             .filter((policy) => policy.kind === 'allow')
-            .map((policy) => this.compilePolicyCondition(model, alias, operation, policy));
+            .map((policy) => this.compilePolicyCondition(model, alias, operation, policy, createInput));
 
         const denies = policies
             .filter((policy) => policy.kind === 'deny')
-            .map((policy) => this.compilePolicyCondition(model, alias, operation, policy));
+            .map((policy) => this.compilePolicyCondition(model, alias, operation, policy, createInput));
 
         // 'post-update' is by default allowed, other operations are by default denied
         let combinedPolicy: OperationNode;
@@ -1360,11 +1371,18 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
         }, undefined);
     }
 
-    private compilePolicyCondition(model: string, alias: string | undefined, operation: CRUD_EXT, policy: Policy) {
+    private compilePolicyCondition(
+        model: string,
+        alias: string | undefined,
+        operation: CRUD_EXT,
+        policy: Policy,
+        createInput = false,
+    ) {
         return new ExpressionTransformer(this.client).transform(policy.condition, {
             modelOrType: model,
             thisType: model, // type name for `this`, never changed during the entire transformation
             thisAlias: alias, // alias for `this`, never changed during the entire transformation
+            thisIsCreateInput: createInput,
             alias,
             operation,
         });
