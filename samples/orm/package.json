@@ -1,6 +1,6 @@
 {
     "name": "sample-orm",
-    "version": "3.10.4",
+    "version": "3.10.5",
     "description": "",
     "main": "index.js",
     "private": true,
