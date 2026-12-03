@@ -284,7 +284,7 @@ export class SqliteCrudDialect<Schema extends SchemaDef> extends BaseCrudDialect
                         // a parameterized computed field is never auto-returned (it needs args)
                         .filter(([, value]) => !(value.computed && value.params))
                         .filter(([name]) => !this.shouldOmitField(omit, relationModel, name))
-                        .map(([field]) => [sql.lit(field), this.fieldRef(relationModel, field, subQueryName, false)])
+                        .map(([field]) => [sql.lit(field), this.jsonFieldRef(relationModel, field, subQueryName)])
                         .flatMap((v) => v),
                 );
             } else if (payload.select) {
@@ -329,7 +329,7 @@ export class SqliteCrudDialect<Schema extends SchemaDef> extends BaseCrudDialect
                                 } else {
                                     return [
                                         sql.lit(field),
-                                        this.fieldRef(relationModel, field, subQueryName, false) as ArgsType,
+                                        this.jsonFieldRef(relationModel, field, subQueryName) as ArgsType,
                                     ];
                                 }
                             }

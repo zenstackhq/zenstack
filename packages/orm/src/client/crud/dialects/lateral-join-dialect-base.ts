@@ -265,7 +265,7 @@ export abstract class LateralJoinDialectBase<Schema extends SchemaDef> extends B
                     .filter(([, value]) => !(value.computed && value.params))
                     .filter(([name]) => !this.shouldOmitField(omit, relationModel, name))
                     .map(([field]) => ({
-                        [field]: this.fieldRef(relationModel, field, relationModelAlias, false),
+                        [field]: this.jsonFieldRef(relationModel, field, relationModelAlias),
                     })),
             );
         } else if (payload.select) {
@@ -293,7 +293,7 @@ export abstract class LateralJoinDialectBase<Schema extends SchemaDef> extends B
                                     // query-time args (correlates to the relation's real columns)
                                     this.fieldRef(relationModel, field, relationModelAlias, true, (value as any).args)
                                   : // reference a plain field
-                                    this.fieldRef(relationModel, field, relationModelAlias, false);
+                                    this.jsonFieldRef(relationModel, field, relationModelAlias);
                             return { [field]: fieldValue };
                         }
                     }),

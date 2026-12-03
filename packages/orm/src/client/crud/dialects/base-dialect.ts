@@ -1,15 +1,7 @@
 import { enumerate, invariant, isPlainObject, lowerCaseFirst } from '@zenstackhq/common-helpers';
 import type { BuiltinType, DataSourceProviderType, FieldDef, GetModels, ModelDef, SchemaDef } from '@zenstackhq/schema';
-import type {
-    AliasableExpression,
-    Expression,
-    ExpressionBuilder,
-    ExpressionWrapper,
-    OperationNode,
-    SqlBool,
-    ValueNode,
-} from 'kysely';
-import { expressionBuilder, sql, type SelectQueryBuilder } from 'kysely';
+import type { AliasableExpression, Expression, ExpressionBuilder, OperationNode, SqlBool, ValueNode } from 'kysely';
+import { ExpressionWrapper, expressionBuilder, sql, type SelectQueryBuilder } from 'kysely';
 import { match, P } from 'ts-pattern';
 import { AnyNullClass, DbNullClass, JsonNullClass } from '../../../common-types';
 import type { OrArray } from '../../../utils/type-utils';
@@ -1515,7 +1507,7 @@ export abstract class BaseCrudDialect<Schema extends SchemaDef> {
                     if (fieldDef.computed && fieldDef.params) {
                         continue;
                     }
-                    jsonObject[fieldDef.name] = this.fieldRef(subModel.name, fieldDef.name, subModelAlias);
+                    jsonObject[fieldDef.name] = this.jsonFieldRef(subModel.name, fieldDef.name, subModelAlias, true);
                 }
                 return this.buildJsonObject(jsonObject).as(`${DELEGATE_JOINED_FIELD_PREFIX}${subModel.name}`);
             });
@@ -1767,6 +1759,23 @@ export abstract class BaseCrudDialect<Schema extends SchemaDef> {
             // as it gets embedded into larger expressions: `where: { isMine: true }` → `(<expr>) = $n`.
             return this.eb.parens(computer(this.eb, { modelAlias, client: this.client }, computedArgs));
         }
+    }
+
+    protected jsonFieldRef(
+        model: string,
+        field: string,
+        modelAlias: string,
+        inlineComputedField = false,
+    ): Expression<unknown> {
+        const ref = this.fieldRef(model, field, modelAlias, inlineComputedField);
+        const fieldDef = requireField(this.schema, model, field);
+        if (
+            isEnum(this.schema, fieldDef.type) &&
+            Object.keys(getEnumValueMappings(this.schema, fieldDef.type).toName).length > 0
+        ) {
+            return new ExpressionWrapper(this.buildEnumName(fieldDef.type, ref.toOperationNode(), fieldDef.array));
+        }
+        return ref;
     }
 
     protected canJoinWithoutNestedSelect(
