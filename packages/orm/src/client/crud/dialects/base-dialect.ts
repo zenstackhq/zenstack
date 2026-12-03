@@ -1507,7 +1507,9 @@ export abstract class BaseCrudDialect<Schema extends SchemaDef> {
                     if (fieldDef.computed && fieldDef.params) {
                         continue;
                     }
-                    jsonObject[fieldDef.name] = this.jsonFieldRef(subModel.name, fieldDef.name, subModelAlias, true);
+                    jsonObject[fieldDef.name] = this.jsonFieldRef(subModel.name, fieldDef.name, subModelAlias, {
+                        inlineComputedField: true,
+                    });
                 }
                 return this.buildJsonObject(jsonObject).as(`${DELEGATE_JOINED_FIELD_PREFIX}${subModel.name}`);
             });
@@ -1765,9 +1767,10 @@ export abstract class BaseCrudDialect<Schema extends SchemaDef> {
         model: string,
         field: string,
         modelAlias: string,
-        inlineComputedField = false,
+        options: { inlineComputedField?: boolean; enumNamesMaterialized?: boolean } = {},
     ): Expression<unknown> {
-        const ref = this.fieldRef(model, field, modelAlias, inlineComputedField);
+        const ref = this.fieldRef(model, field, modelAlias, options.inlineComputedField ?? false);
+        if (options.enumNamesMaterialized) return ref;
         const fieldDef = requireField(this.schema, model, field);
         if (
             isEnum(this.schema, fieldDef.type) &&

@@ -5,8 +5,8 @@ import { expect, it } from 'vitest';
 it('returns enum member names for selected relations', async () => {
     const client = await createTestClient(`
         enum Status {
-            DRAFT @map('draft')
-            ACTIVE @map('active')
+            DRAFT @map('ACTIVE')
+            ACTIVE @map('published')
         }
 
         model User {
@@ -36,6 +36,17 @@ it('returns enum member names for selected relations', async () => {
         await expect(
             client.post.findUnique({ where: { id: 1 }, select: { author: { select: { status: true } } } }),
         ).resolves.toEqual({ author: { status: 'ACTIVE' } });
+
+        await client.post.create({ data: { id: 2, status: 'ACTIVE', authorId: 1 } });
+        await expect(
+            client.user.findUnique({
+                where: { id: 1 },
+                select: { posts: { orderBy: { id: 'desc' }, take: 1, select: { status: true } } },
+            }),
+        ).resolves.toEqual({ posts: [{ status: 'ACTIVE' }] });
+        await expect(
+            client.user.findUnique({ where: { id: 1 }, include: { posts: { orderBy: { id: 'desc' }, take: 1 } } }),
+        ).resolves.toMatchObject({ posts: [{ status: 'ACTIVE' }] });
     } finally {
         await client.$disconnect();
     }
