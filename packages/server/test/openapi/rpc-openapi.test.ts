@@ -289,15 +289,18 @@ describe('RPC OpenAPI spec generation - shared schemas', () => {
         expect(schema.properties.error.required).toContain('message');
     });
 
-    it('_rpcTransactionRequest schema is an array of operation objects', () => {
+    it('_rpcTransactionRequest schema wraps operation objects under "ops"', () => {
         const schema = spec.components.schemas['_rpcTransactionRequest'];
         expect(schema).toBeDefined();
-        expect(schema.type).toBe('array');
-        expect(schema.items).toBeDefined();
-        expect(schema.items.properties.model).toBeDefined();
-        expect(schema.items.properties.op).toBeDefined();
-        expect(schema.items.required).toContain('model');
-        expect(schema.items.required).toContain('op');
+        expect(schema.type).toBe('object');
+        expect(schema.required).toContain('ops');
+        expect(schema.properties.meta).toBeDefined();
+        const ops = schema.properties.ops;
+        expect(ops.type).toBe('array');
+        expect(ops.items.properties.model).toBeDefined();
+        expect(ops.items.properties.op).toBeDefined();
+        expect(ops.items.required).toContain('model');
+        expect(ops.items.required).toContain('op');
     });
 
     it('success responses for model operations are inline (not _rpcSuccessResponse ref)', () => {

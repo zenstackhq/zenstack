@@ -14866,33 +14866,43 @@ components:
             required:
                 - error
         _rpcTransactionRequest:
-            type: array
-            items:
-                type: object
-                properties:
-                    model:
-                        type: string
-                    op:
-                        type: string
-                        enum:
-                            - findMany
-                            - findUnique
-                            - findFirst
-                            - create
-                            - createMany
-                            - createManyAndReturn
-                            - update
-                            - updateMany
-                            - updateManyAndReturn
-                            - upsert
-                            - delete
-                            - deleteMany
-                            - count
-                            - aggregate
-                            - groupBy
-                            - exists
-                    args:
+            type: object
+            properties:
+                ops:
+                    type: array
+                    items:
                         type: object
-                required:
-                    - model
-                    - op
+                        properties:
+                            model:
+                                type: string
+                            op:
+                                type: string
+                                enum:
+                                    - findMany
+                                    - findUnique
+                                    - findFirst
+                                    - create
+                                    - createMany
+                                    - createManyAndReturn
+                                    - update
+                                    - updateMany
+                                    - updateManyAndReturn
+                                    - upsert
+                                    - delete
+                                    - deleteMany
+                                    - count
+                                    - aggregate
+                                    - groupBy
+                                    - exists
+                            args:
+                                type: object
+                        required:
+                            - model
+                            - op
+                meta:
+                    type: object
+                    properties:
+                        serialization: {}
+                    description: SuperJSON serialization metadata
+            required:
+                - ops

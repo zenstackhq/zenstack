@@ -591,19 +591,32 @@ export class RPCApiSpecGenerator<Schema extends SchemaDef = SchemaDef> {
                 required: ['error'],
             },
             _rpcTransactionRequest: {
-                type: 'array',
-                items: {
-                    type: 'object',
-                    properties: {
-                        model: { type: 'string' },
-                        op: {
-                            type: 'string',
-                            enum: [...CoreCrudOperations],
+                type: 'object',
+                properties: {
+                    ops: {
+                        type: 'array',
+                        items: {
+                            type: 'object',
+                            properties: {
+                                model: { type: 'string' },
+                                op: {
+                                    type: 'string',
+                                    enum: [...CoreCrudOperations],
+                                },
+                                args: { type: 'object' },
+                            },
+                            required: ['model', 'op'],
                         },
-                        args: { type: 'object' },
                     },
-                    required: ['model', 'op'],
+                    meta: {
+                        type: 'object',
+                        properties: {
+                            serialization: {},
+                        },
+                        description: 'SuperJSON serialization metadata',
+                    },
                 },
+                required: ['ops'],
             },
         };
     }
