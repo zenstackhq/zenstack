@@ -79,6 +79,9 @@ const DEFAULT_MAX_SLOW_RECORDS = 100;
  * the connection the way other queries do: inside a transaction, or with a single-connection pool,
  * it would wait for itself. Until the query releases the connection, queries made through the hook's
  * client run on it directly; afterwards they get their connection as the executor's other queries do.
+ *
+ * A client made for a query that runs in a transaction belongs to that transaction: it's marked as
+ * in-transaction, so once the transaction has ended it fails instead of running outside of it.
  */
 class HeldConnectionProvider implements ConnectionProvider {
     private released = false;
@@ -86,6 +89,8 @@ class HeldConnectionProvider implements ConnectionProvider {
     constructor(
         private readonly connection: DatabaseConnection,
         private readonly fallback: ConnectionProvider,
+        // for a connection held in a transaction, tells whether a connection is still in that transaction
+        private readonly isInHeldTransaction: ((connection: DatabaseConnection) => boolean) | undefined,
     ) {}
 
     release() {
@@ -96,10 +101,20 @@ class HeldConnectionProvider implements ConnectionProvider {
         consumer: (connection: DatabaseConnection) => Promise<T>,
         options?: AbortableOperationOptions,
     ): Promise<T> {
-        if (this.released) {
+        if (!this.released) {
+            return consumer(this.connection);
+        }
+        const isInHeldTransaction = this.isInHeldTransaction;
+        if (!isInHeldTransaction) {
             return this.fallback.provideConnection(consumer, options);
         }
-        return consumer(this.connection);
+        return this.fallback.provideConnection((connection) => {
+            // the fallback may not know about the transaction's end, or may provide pool connections
+            if (!isInHeldTransaction(connection)) {
+                throw new Error('Transaction has already ended');
+            }
+            return consumer(connection);
+        }, options);
     }
 }
 
@@ -265,8 +280,13 @@ export class ZenStackQueryExecutor extends DefaultQueryExecutor {
         }
 
         // queries the hooks make run on the connection this query holds
-        const heldConnection = new HeldConnectionProvider(connection, this.connectionProvider);
-        const hookClient = this.createHookClient(connection, heldConnection);
+        const transaction = this.driver.getTransactionToken(connection);
+        const heldConnection = new HeldConnectionProvider(
+            connection,
+            this.connectionProvider,
+            transaction && ((c) => c === connection && this.driver.getTransactionToken(c) === transaction),
+        );
+        const hookClient = this.createHookClient(heldConnection, transaction !== undefined);
 
         for (const hook of hooks) {
             const _proceed = proceed;
@@ -294,16 +314,21 @@ export class ZenStackQueryExecutor extends DefaultQueryExecutor {
      * clients derived from its client must get their connection through it too.
      */
     get holdsConnection(): boolean {
-        return this.connectionProvider instanceof HeldConnectionProvider;
+        const provider = this.connectionProvider;
+        return (
+            provider instanceof HeldConnectionProvider ||
+            // the executor of a client derived from such a client gets its connection through its base's
+            (provider instanceof ZenStackQueryExecutor && provider.holdsConnection)
+        );
     }
 
     /**
      * Makes the client given to `onKyselyQuery` hooks: this executor's client, with its plugins and
      * auth, but running on the given held connection.
      */
-    private createHookClient(connection: DatabaseConnection, heldConnection: HeldConnectionProvider) {
+    private createHookClient(heldConnection: HeldConnectionProvider, inTx: boolean) {
         const hookExecutor = this.withConnectionProvider(heldConnection);
-        if (this.driver.isTransactionConnection(connection)) {
+        if (inTx) {
             // in sync with the in-transaction status so a `$transaction` in a hook doesn't start a nested one
             hookExecutor.client.forceTransaction();
         }

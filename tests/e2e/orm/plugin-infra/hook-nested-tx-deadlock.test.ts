@@ -57,8 +57,8 @@ describe('onKyselyQuery hook making nested queries', () => {
         await expect(
             noDeadlock(_client.$use(countingPlugin(counts)).user.create({ data: { email: 'u1@test.com' } })),
         ).resolves.toMatchObject({ email: 'u1@test.com' });
-        expect(counts.length).toBeGreaterThan(0);
-        expect(counts.every((c) => c === 0)).toBe(true);
+        // the hook runs for every query of the create, and dialects without RETURNING read the row back
+        expect(counts[0]).toBe(0);
     });
 
     it('runs inside the transaction when the plugin is installed on a transaction client', async () => {
@@ -151,5 +151,65 @@ describe('onKyselyQuery hook making nested queries', () => {
         await _client.$transaction((tx) => (tx as any).$use(plugin).user.count());
         await expect(hookClient.$unuseAll().user.count()).rejects.toThrow('Transaction is already committed');
         await expect(hookClient.user.count()).rejects.toThrow('Transaction is already committed');
+    });
+
+    it('works with a client derived repeatedly from the hook client', async () => {
+        await _client.user.create({ data: { email: 'u1@test.com' } });
+        const counts: number[] = [];
+        const plugin = {
+            id: 'nested-derived',
+            async onKyselyQuery({ client, query, proceed }: any) {
+                counts.push(await client.$unuseAll().$setAuth(undefined).user.count());
+                return proceed(query);
+            },
+        };
+        await expect(noDeadlock(_client.$use(plugin).user.count())).resolves.toBe(1);
+        await expect(noDeadlock(_client.$transaction((tx) => (tx as any).$use(plugin).user.count()))).resolves.toBe(1);
+        expect(counts).toEqual([1, 1]);
+    });
+
+    // keeps the client given to the first hook call
+    function stashingPlugin(stash: { client?: any }) {
+        return {
+            id: 'stash',
+            async onKyselyQuery({ client, query, proceed }: any) {
+                stash.client ??= client;
+                return proceed(query);
+            },
+        };
+    }
+
+    it('keeps the hook client usable for the rest of the transaction', async () => {
+        const stash: { client?: any } = {};
+        const client = _client.$use(stashingPlugin(stash));
+        await noDeadlock(
+            client.$transaction(async (tx) => {
+                await tx.user.create({ data: { email: 'u1@test.com' } });
+                await expect(stash.client.$unuseAll().user.count()).resolves.toBe(1);
+            }),
+        );
+    });
+
+    it('rejects the hook client once a transaction started before the plugin was derived has ended', async () => {
+        const stash: { client?: any } = {};
+        const client = _client.$use(stashingPlugin(stash));
+        await client.$transaction((tx) => tx.user.count());
+        await expect(stash.client.$unuseAll().user.count()).rejects.toThrow('Transaction has already ended');
+        await expect(stash.client.user.count()).rejects.toThrow('Transaction has already ended');
+    });
+
+    it("rejects the hook client once the hooked query's own transaction has ended", async () => {
+        const stash: { client?: any } = {};
+        // the mutation is wrapped in a transaction, which the hook client belongs to
+        await _client.$use(stashingPlugin(stash)).user.create({ data: { email: 'u1@test.com' } });
+        await expect(stash.client.$unuseAll().user.count()).rejects.toThrow('Transaction has already ended');
+        // must not run the callback outside of a transaction as if it were inside one
+        await expect(
+            stash.client.$unuseAll().$transaction(async (tx: any) => {
+                await tx.user.create({ data: { email: 'u2@test.com' } });
+                throw new Error('rollback');
+            }),
+        ).rejects.toThrow('Transaction has already ended');
+        await expect(_client.user.count()).resolves.toBe(1);
     });
 });
