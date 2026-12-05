@@ -218,6 +218,14 @@ export class ZenStackDriver implements Driver {
         return this.#txConnections.has(connection);
     }
 
+    /**
+     * Returns an object identifying the transaction running on the connection, or `undefined` if there
+     * is none. A later transaction on the same connection gets a different one.
+     */
+    getTransactionToken(connection: DatabaseConnection): object | undefined {
+        return this.#txConnections.get(connection);
+    }
+
     registerTransactionCommitCallback(connection: DatabaseConnection, callback: () => Promise<unknown>): void {
         if (!this.#txConnections.has(connection)) {
             return;
