@@ -101,10 +101,14 @@ class HeldConnectionProvider implements ConnectionProvider {
         consumer: (connection: DatabaseConnection) => Promise<T>,
         options?: AbortableOperationOptions,
     ): Promise<T> {
+        const isInHeldTransaction = this.isInHeldTransaction;
         if (!this.released) {
+            // the transaction can end under a running query that its callback didn't await
+            if (isInHeldTransaction && !isInHeldTransaction(this.connection)) {
+                throw new Error('Transaction has already ended');
+            }
             return consumer(this.connection);
         }
-        const isInHeldTransaction = this.isInHeldTransaction;
         if (!isInHeldTransaction) {
             return this.fallback.provideConnection(consumer, options);
         }

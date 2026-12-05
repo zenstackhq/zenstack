@@ -212,4 +212,31 @@ describe('onKyselyQuery hook making nested queries', () => {
         ).rejects.toThrow('Transaction has already ended');
         await expect(_client.user.count()).resolves.toBe(1);
     });
+
+    it('rejects hook queries made after the transaction ended under a query that was not awaited', async () => {
+        let openGate!: () => void;
+        const gate = new Promise<void>((resolve) => (openGate = resolve));
+        let hookResult: unknown;
+        const plugin = {
+            id: 'late',
+            async onKyselyQuery({ client }: any) {
+                await gate;
+                hookResult = await client
+                    .$unuseAll()
+                    .user.create({ data: { email: 'late@test.com' } })
+                    .catch((err: unknown) => err);
+                return { rows: [] };
+            },
+        };
+        let pending: Promise<unknown> | undefined;
+        await _client.$transaction(async (tx) => {
+            // not awaited: the transaction commits while the hook is still waiting
+            pending = Promise.resolve((tx as any).$use(plugin).user.findMany()).catch(() => undefined);
+        });
+        openGate();
+        await noDeadlock(pending!);
+        expect(hookResult).toBeInstanceOf(Error);
+        expect((hookResult as Error).message).toContain('Transaction has already ended');
+        await expect(_client.user.count()).resolves.toBe(0);
+    });
 });
