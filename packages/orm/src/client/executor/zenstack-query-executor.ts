@@ -21,6 +21,7 @@ import {
     ValueNode,
     ValuesNode,
     WhereNode,
+    type AbortableOperationOptions,
     type ConnectionProvider,
     type DatabaseConnection,
     type DialectAdapter,
@@ -71,6 +72,36 @@ type CallAfterMutationHooksArgs = {
 };
 
 const DEFAULT_MAX_SLOW_RECORDS = 100;
+
+/**
+ * Provides the connection a running query holds to the client given to that query's `onKyselyQuery`
+ * hooks. A hook runs while its query holds the connection, so a query the hook awaits can't wait for
+ * the connection the way other queries do: inside a transaction, or with a single-connection pool,
+ * it would wait for itself. Until the query releases the connection, queries made through the hook's
+ * client run on it directly; afterwards they get their connection as the executor's other queries do.
+ */
+class HeldConnectionProvider implements ConnectionProvider {
+    private released = false;
+
+    constructor(
+        private readonly connection: DatabaseConnection,
+        private readonly fallback: ConnectionProvider,
+    ) {}
+
+    release() {
+        this.released = true;
+    }
+
+    async provideConnection<T>(
+        consumer: (connection: DatabaseConnection) => Promise<T>,
+        options?: AbortableOperationOptions,
+    ): Promise<T> {
+        if (this.released) {
+            return this.fallback.provideConnection(consumer, options);
+        }
+        return consumer(this.connection);
+    }
+}
 
 export class ZenStackQueryExecutor extends DefaultQueryExecutor {
     // #region constructor, fields and props
@@ -229,12 +260,20 @@ export class ZenStackQueryExecutor extends DefaultQueryExecutor {
             }
         }
 
+        if (hooks.length === 0) {
+            return proceed(queryNode);
+        }
+
+        // queries the hooks make run on the connection this query holds
+        const heldConnection = new HeldConnectionProvider(connection, this.connectionProvider);
+        const hookClient = this.createHookClient(connection, heldConnection);
+
         for (const hook of hooks) {
             const _proceed = proceed;
             proceed = async (query: RootOperationNode) => {
                 const _p = (q: RootOperationNode) => _proceed(q);
                 const hookResult = await hook!({
-                    client: this.client.$contract,
+                    client: hookClient,
                     schema: this.client.$schema,
                     query,
                     proceed: _p,
@@ -243,9 +282,32 @@ export class ZenStackQueryExecutor extends DefaultQueryExecutor {
             };
         }
 
-        const result = await proceed(queryNode);
+        try {
+            return await proceed(queryNode);
+        } finally {
+            heldConnection.release();
+        }
+    }
 
-        return result;
+    /**
+     * Whether this executor runs on a connection it was handed rather than one from the pool, so
+     * clients derived from its client must get their connection through it too.
+     */
+    get holdsConnection(): boolean {
+        return this.connectionProvider instanceof HeldConnectionProvider;
+    }
+
+    /**
+     * Makes the client given to `onKyselyQuery` hooks: this executor's client, with its plugins and
+     * auth, but running on the given held connection.
+     */
+    private createHookClient(connection: DatabaseConnection, heldConnection: HeldConnectionProvider) {
+        const hookExecutor = this.withConnectionProvider(heldConnection);
+        if (this.driver.isTransactionConnection(connection)) {
+            // in sync with the in-transaction status so a `$transaction` in a hook doesn't start a nested one
+            hookExecutor.client.forceTransaction();
+        }
+        return hookExecutor.client.$contract;
     }
 
     private async proceedQuery(
