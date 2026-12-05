@@ -488,7 +488,7 @@ describe.each([
                 expect(result.success).toBe(true);
             });
 
-            it('rejects Address with extra fields (strict object)', () => {
+            it('allows Address with extra fields when typedef is not @@strict (loose object)', () => {
                 const userSchema = factory.makeModelSchema('User');
                 const result = userSchema.safeParse({
                     ...validUser,
@@ -501,7 +501,10 @@ describe.each([
                         extra: 'field',
                     },
                 });
-                expect(result.success).toBe(false);
+                expect(result.success).toBe(true);
+                if (result.success) {
+                    expect(result.data.address).toMatchObject({ extra: 'field' });
+                }
             });
 
             it('rejects Address missing required fields', () => {
@@ -576,7 +579,7 @@ describe.each([
             expect(result.success).toBe(false);
         });
 
-        it('rejects Address with extra fields (strict object)', () => {
+        it('allows extra fields for non-strict typedef (loose object)', () => {
             const addressSchema = factory.makeTypeSchema('Address');
             const result = addressSchema.safeParse({
                 residents: [],
@@ -586,7 +589,43 @@ describe.each([
                 extra: 'field',
                 type: 'RESIDENTIAL',
             });
-            expect(result.success).toBe(false);
+            expect(result.success).toBe(true);
+            if (result.success) {
+                expect(result.data).toMatchObject({ extra: 'field' });
+            }
+        });
+
+        it('rejects extra fields for @@strict typedef (strict object)', () => {
+            const strictSchema = {
+                ...schemaToUse,
+                typeDefs: {
+                    ...schemaToUse.typeDefs,
+                    Address: {
+                        ...schemaToUse.typeDefs.Address,
+                        strict: true,
+                    },
+                },
+            };
+            const strictFactory = createSchemaFactory(strictSchema);
+            const addressSchema = strictFactory.makeTypeSchema('Address');
+            const validResult = addressSchema.safeParse({
+                residents: [],
+                street: '123 Main',
+                city: 'Springfield',
+                zip: null,
+                type: 'RESIDENTIAL',
+            });
+            expect(validResult.success).toBe(true);
+
+            const extraResult = addressSchema.safeParse({
+                residents: [],
+                street: '123 Main',
+                city: 'Springfield',
+                zip: null,
+                extra: 'field',
+                type: 'RESIDENTIAL',
+            });
+            expect(extraResult.success).toBe(false);
         });
 
         it('accepts Address with optional zip as null', () => {
