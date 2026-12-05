@@ -185,7 +185,13 @@ export abstract class BaseCrudDialect<Schema extends SchemaDef> {
         if ('distinct' in args && (args as any).distinct) {
             distinctFields = ensureArray((args as any).distinct) as string[];
             if (this.supportsDistinctOn) {
-                result = result.distinctOn(distinctFields.map((f) => this.eb.ref(`${modelAlias}.${f}`)));
+                result = result.distinctOn(
+                    distinctFields.map((field) => {
+                        const fieldDef = requireField(this.schema, model, field);
+                        const alias = this.delegateFieldAlias(model, modelAlias, fieldDef);
+                        return this.eb.ref(`${alias}.${field}`);
+                    }),
+                );
             } else {
                 throw createNotSupportedError(`"distinct" is not supported by "${this.schema.provider.type}" provider`);
             }
