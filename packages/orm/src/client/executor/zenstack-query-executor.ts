@@ -85,6 +85,8 @@ const DEFAULT_MAX_SLOW_RECORDS = 100;
  */
 class HeldConnectionProvider implements ConnectionProvider {
     private released = false;
+    // the queries running on the held connection, each as a promise that never rejects
+    private readonly running = new Set<Promise<unknown>>();
 
     constructor(
         private readonly connection: DatabaseConnection,
@@ -93,8 +95,14 @@ class HeldConnectionProvider implements ConnectionProvider {
         private readonly isInHeldTransaction: ((connection: DatabaseConnection) => boolean) | undefined,
     ) {}
 
-    release() {
+    /**
+     * Stops providing the held connection. Settles once the queries still running on it are done:
+     * a hook may have started one without awaiting it, and the connection must not go back to the
+     * pool, where another request could take it, under a running query.
+     */
+    async release() {
         this.released = true;
+        await Promise.all(this.running);
     }
 
     async provideConnection<T>(
@@ -107,7 +115,13 @@ class HeldConnectionProvider implements ConnectionProvider {
             if (isInHeldTransaction && !isInHeldTransaction(this.connection)) {
                 throw new Error('Transaction has already ended');
             }
-            return consumer(this.connection);
+            const result = consumer(this.connection);
+            const done = () => {
+                this.running.delete(settled);
+            };
+            const settled: Promise<void> = result.then(done, done);
+            this.running.add(settled);
+            return result;
         }
         if (!isInHeldTransaction) {
             return this.fallback.provideConnection(consumer, options);
@@ -309,7 +323,7 @@ export class ZenStackQueryExecutor extends DefaultQueryExecutor {
         try {
             return await proceed(queryNode);
         } finally {
-            heldConnection.release();
+            await heldConnection.release();
         }
     }
 

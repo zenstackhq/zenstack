@@ -214,12 +214,15 @@ describe('onKyselyQuery hook making nested queries', () => {
     });
 
     it('rejects hook queries made after the transaction ended under a query that was not awaited', async () => {
+        let hookEntered!: () => void;
+        const entered = new Promise<void>((resolve) => (hookEntered = resolve));
         let openGate!: () => void;
         const gate = new Promise<void>((resolve) => (openGate = resolve));
         let hookResult: unknown;
         const plugin = {
             id: 'late',
             async onKyselyQuery({ client }: any) {
+                hookEntered();
                 await gate;
                 hookResult = await client
                     .$unuseAll()
@@ -232,11 +235,62 @@ describe('onKyselyQuery hook making nested queries', () => {
         await _client.$transaction(async (tx) => {
             // not awaited: the transaction commits while the hook is still waiting
             pending = Promise.resolve((tx as any).$use(plugin).user.findMany()).catch(() => undefined);
+            // the query holds the connection once its hook runs
+            await entered;
         });
         openGate();
         await noDeadlock(pending!);
         expect(hookResult).toBeInstanceOf(Error);
         expect((hookResult as Error).message).toContain('Transaction has already ended');
         await expect(_client.user.count()).resolves.toBe(0);
+    });
+
+    it('keeps the connection away from other requests while a query the hook did not await still uses it', async () => {
+        let childEntered!: () => void;
+        const entered = new Promise<void>((resolve) => (childEntered = resolve));
+        let openGate!: () => void;
+        const gate = new Promise<void>((resolve) => (openGate = resolve));
+
+        // the hook of the child query: pauses while the child holds its connection
+        const pausing = {
+            id: 'pausing',
+            async onKyselyQuery({ query, proceed }: any) {
+                childEntered();
+                await gate;
+                return proceed(query);
+            },
+        };
+
+        let child: Promise<number> | undefined;
+        const plugin = {
+            id: 'fire-and-forget',
+            async onKyselyQuery({ client, query, proceed }: any) {
+                // started but not awaited
+                child ??= Promise.resolve(client.$unuseAll().$use(pausing).user.count());
+                await entered;
+                return proceed(query);
+            },
+        };
+
+        // settles only once the child is done, or right away if the child doesn't hold its connection
+        const parent = Promise.resolve(_client.$use(plugin).user.findMany());
+        await entered;
+        // give the parent the time to finish and release its connection, if it doesn't wait for the child
+        await Promise.race([parent, new Promise((resolve) => setTimeout(resolve, 300))]);
+
+        const other = _client.$transaction(async (tx) => {
+            await tx.user.create({ data: { email: 'uncommitted@test.com' } });
+            openGate();
+            // must not be seen by the child, which doesn't belong to this transaction
+            const count = await child!;
+            throw new Error(`rollback: child saw ${count}`);
+        });
+        // the transaction may be waiting for the connection the child keeps: let the child go on then
+        const timer = setTimeout(openGate, 1000);
+
+        await expect(noDeadlock(other)).rejects.toThrow('rollback');
+        clearTimeout(timer);
+        await noDeadlock(parent);
+        await expect(child).resolves.toBe(0);
     });
 });
