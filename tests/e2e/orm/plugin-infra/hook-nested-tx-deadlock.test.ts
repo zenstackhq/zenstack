@@ -419,4 +419,148 @@ describe('onKyselyQuery hook making nested queries', () => {
         await run((c) => c.user.update({ where: { email: 'a1@test.com' }, data: { name: 'a1' } }), ['b1@test.com']);
         await expect(_client.user.count()).resolves.toBe(4);
     });
+
+    // A hook that calls `proceed` from inside something it runs through its client, e.g. a transaction,
+    // holds the connection while the hooks after it run. They must not wait for it.
+
+    // wraps every hooked query in a transaction that first creates a user
+    function wrappingPlugin(options: { fail?: boolean; id?: string } = {}) {
+        const id = options.id ?? 'wrap';
+        let seq = 0;
+        return {
+            id,
+            onKyselyQuery({ client, query, proceed }: any) {
+                return client.$unuseAll().$transaction(async (tx: any) => {
+                    await tx.user.create({ data: { email: `${id}${++seq}@test.com` } });
+                    const result = await proceed(query);
+                    if (options.fail) {
+                        throw new Error('rollback');
+                    }
+                    return result;
+                });
+            },
+        };
+    }
+
+    // the plugin installed last has the outermost hook
+    const wrapped = (inner: any, options?: { fail?: boolean }) =>
+        (_client.$use(inner) as any).$use(wrappingPlugin(options));
+
+    it('lets a hook query inside a transaction another hook wrapped the query in', async () => {
+        const counts: number[] = [];
+        const client = wrapped(countingPlugin(counts));
+
+        // a read, which holds a plain connection
+        await expect(noDeadlock(client.user.findMany())).resolves.toHaveLength(1);
+        // sees the user the wrapping transaction hasn't committed yet
+        expect(counts).toEqual([1]);
+
+        // a write, which runs in its own transaction
+        counts.length = 0;
+        await expect(noDeadlock(client.user.create({ data: { email: 'u1@test.com' } }))).resolves.toMatchObject({
+            email: 'u1@test.com',
+        });
+        expect(counts[0]).toBe(2);
+
+        // in a transaction
+        counts.length = 0;
+        const before = await _client.user.count();
+        await expect(noDeadlock(client.$transaction((tx: any) => tx.user.count()))).resolves.toBe(before + 1);
+        expect(counts).toEqual([before + 1]);
+    });
+
+    it('rolls back what a hook wrote inside a transaction another hook wrapped the query in', async () => {
+        const writer = {
+            id: 'writer',
+            async onKyselyQuery({ client, query, proceed }: any) {
+                await client.$unuseAll().user.create({ data: { email: 'writer@test.com' } });
+                // its own transaction joins the wrapping one
+                await client.$unuseAll().$transaction((tx: any) => tx.user.create({ data: { email: 'tx@test.com' } }));
+                return proceed(query);
+            },
+        };
+        await expect(noDeadlock(wrapped(writer, { fail: true }).user.findMany())).rejects.toThrow('rollback');
+        await expect(_client.user.count()).resolves.toBe(0);
+
+        await expect(noDeadlock(wrapped(writer).user.findMany())).resolves.toHaveLength(3);
+        await expect(_client.user.count()).resolves.toBe(3);
+    });
+
+    it('runs concurrent queries of a hook inside a transaction another hook wrapped the query in', async () => {
+        let results: unknown[] = [];
+        const concurrent = {
+            id: 'concurrent',
+            async onKyselyQuery({ client, query, proceed }: any) {
+                const c = client.$unuseAll();
+                results = await Promise.all([
+                    c.user.count(),
+                    c.user.create({ data: { email: 'c1@test.com', posts: { create: [{ title: 'p1' }] } } }),
+                    c.user.create({ data: { email: 'c2@test.com', posts: { create: [{ title: 'p2' }] } } }),
+                    c.post.count(),
+                ]);
+                return proceed(query);
+            },
+        };
+        await expect(noDeadlock(wrapped(concurrent).user.findMany())).resolves.toHaveLength(3);
+        // they all ran in the wrapping transaction
+        expect(results[0]).toBe(1);
+        await expect(_client.post.count()).resolves.toBe(2);
+    });
+
+    it('rejects the client of a hook once the transaction another hook wrapped the query in has ended', async () => {
+        const stash: { client?: any } = {};
+        await noDeadlock(wrapped(stashingPlugin(stash)).user.findMany());
+        await expect(noDeadlock(stash.client.$unuseAll().user.count())).rejects.toThrow(
+            'Transaction has already ended',
+        );
+        await expect(
+            noDeadlock(stash.client.$unuseAll().user.create({ data: { email: 'late@test.com' } })),
+        ).rejects.toThrow('Transaction has already ended');
+        await expect(_client.user.count()).resolves.toBe(1);
+    });
+
+    it('lets hooks query when several hooks wrap the query in a transaction', async () => {
+        const counts: number[] = [];
+        const client = (_client.$use(countingPlugin(counts)) as any)
+            .$use(wrappingPlugin({ id: 'wrap-inner' }))
+            .$use({ ...countingPlugin(counts), id: 'count-middle' })
+            .$use(wrappingPlugin());
+        await expect(noDeadlock(client.user.findMany())).resolves.toHaveLength(2);
+        // each sees the users of the transactions it runs in, which aren't committed yet
+        expect(counts).toEqual([1, 2]);
+    });
+
+    it('lets a hook query while another hook holds the connection without a transaction', async () => {
+        const holder = {
+            id: 'holder',
+            onKyselyQuery({ client, query, proceed }: any) {
+                return client
+                    .$unuseAll()
+                    .$qb.connection()
+                    .execute(() => proceed(query));
+            },
+        };
+        await _client.user.create({ data: { email: 'u1@test.com' } });
+        const counts: number[] = [];
+        const client = (_client.$use(countingPlugin(counts)) as any).$use(holder);
+        await expect(noDeadlock(client.user.findMany())).resolves.toHaveLength(1);
+        // a read: Kysely can't take a connection in a transaction, which a write runs in
+        expect(counts).toEqual([1]);
+    });
+
+    it('lets a hook query while a query another hook did not await is running', async () => {
+        let background: Promise<unknown> | undefined;
+        const starter = {
+            id: 'starter',
+            onKyselyQuery({ client, query, proceed }: any) {
+                background ??= client.$unuseAll().user.create({ data: { email: 'background@test.com' } });
+                return proceed(query);
+            },
+        };
+        const counts: number[] = [];
+        const client = (_client.$use(countingPlugin(counts)) as any).$use(starter);
+        await expect(noDeadlock(client.user.findMany())).resolves.toBeDefined();
+        await noDeadlock(background!);
+        await expect(_client.user.count()).resolves.toBe(1);
+    });
 });

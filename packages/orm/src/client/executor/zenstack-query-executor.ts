@@ -87,12 +87,16 @@ const DEFAULT_MAX_SLOW_RECORDS = 100;
  * A client made for a query that runs in a transaction belongs to that transaction: it's marked as
  * in-transaction, so once the transaction has ended it fails instead of running outside of it.
  *
+ * A hook may call `proceed` from inside something it's running through its client, such as a
+ * transaction it started. What `proceed` runs, the query's other hooks included, can't wait for that
+ * to finish. So `proceed` runs the hooked statement on the connection right away, and each hook of a
+ * query gets a client with a provider of its own, on the same connection.
+ *
  * What a hook's client can't do:
  * - Run something from inside something else it's running, e.g. use it, rather than the transaction
  *   client, in the callback of a `$transaction` it started: that waits for itself. A query's own hooks
  *   are fine, they get their own client.
- * - Keep the hooked query's own statement apart from a query the hook didn't await: `proceed` runs on
- *   the connection right away, as a hook may call it in a transaction it started.
+ * - Keep what `proceed` runs apart from a query the hook didn't await.
  */
 class HeldConnectionProvider implements ConnectionProvider {
     private released = false;
@@ -296,7 +300,7 @@ export class ZenStackQueryExecutor extends DefaultQueryExecutor {
         parameters: readonly unknown[] | undefined,
         queryId: QueryId,
     ) {
-        let proceed = (q: RootOperationNode) => this.proceedQuery(connection, q, parameters, queryId);
+        const proceed = (q: RootOperationNode) => this.proceedQuery(connection, q, parameters, queryId);
 
         const hooks: OnKyselyQueryCallback<SchemaDef>[] = [];
         // tsc perf
@@ -310,34 +314,40 @@ export class ZenStackQueryExecutor extends DefaultQueryExecutor {
             return proceed(queryNode);
         }
 
-        // queries the hooks make run on the connection this query holds
-        const transaction = this.driver.getTransactionToken(connection);
-        const heldConnection = new HeldConnectionProvider(
-            connection,
-            this.connectionProvider,
-            transaction && ((c) => c === connection && this.driver.getTransactionToken(c) === transaction),
-        );
-        const hookClient = this.createHookClient(heldConnection, transaction !== undefined);
-
-        for (const hook of hooks) {
-            const _proceed = proceed;
-            proceed = async (query: RootOperationNode) => {
-                const _p = (q: RootOperationNode) => _proceed(q);
-                const hookResult = await hook!({
-                    client: hookClient,
+        // Queries a hook makes run on the connection this query holds. Each hook gets a client of its
+        // own: a hook may call `proceed` from inside something it runs through its client, e.g. a
+        // transaction it wrapped `proceed` in, and a query the next hook made through that same client
+        // would wait for it, while it waits for `proceed`.
+        const callHook = async (
+            index: number,
+            query: RootOperationNode,
+            fallback: ConnectionProvider,
+        ): Promise<any> => {
+            if (index < 0) {
+                return proceed(query);
+            }
+            // the transaction can be one that the calling hook started
+            const transaction = this.driver.getTransactionToken(connection);
+            const heldConnection = new HeldConnectionProvider(
+                connection,
+                fallback,
+                transaction && ((c) => c === connection && this.driver.getTransactionToken(c) === transaction),
+            );
+            try {
+                return await hooks[index]!({
+                    client: this.createHookClient(heldConnection, transaction !== undefined),
                     schema: this.client.$schema,
                     query,
-                    proceed: _p,
+                    // once this hook's client lets go of the connection, it goes through the caller's
+                    proceed: (q: RootOperationNode) => callHook(index - 1, q, heldConnection),
                 });
-                return hookResult;
-            };
-        }
+            } finally {
+                await heldConnection.release();
+            }
+        };
 
-        try {
-            return await proceed(queryNode);
-        } finally {
-            await heldConnection.release();
-        }
+        // the last plugin's hook is the outermost
+        return callHook(hooks.length - 1, queryNode, this.connectionProvider);
     }
 
     /**
