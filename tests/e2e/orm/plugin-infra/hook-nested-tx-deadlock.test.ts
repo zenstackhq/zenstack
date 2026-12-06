@@ -245,6 +245,49 @@ describe('onKyselyQuery hook making nested queries', () => {
         await expect(_client.user.count()).resolves.toBe(0);
     });
 
+    it('rejects hook queries made while the transaction is being committed or rolled back', async () => {
+        const run = async (onTxClient: boolean, rollback: boolean, email: string) => {
+            let hookEntered!: () => void;
+            const entered = new Promise<void>((resolve) => (hookEntered = resolve));
+            let openGate!: () => void;
+            const gate = new Promise<void>((resolve) => (openGate = resolve));
+            let hookResult: unknown;
+            const plugin = {
+                id: 'late',
+                async onKyselyQuery({ client }: any) {
+                    hookEntered();
+                    await gate;
+                    hookResult = await client
+                        .$unuseAll()
+                        .user.create({ data: { email } })
+                        .catch((err: unknown) => err);
+                    return { rows: [] };
+                },
+            };
+            let pending: Promise<unknown> | undefined;
+            const base: any = onTxClient ? _client : _client.$use(plugin);
+            const transaction = base.$transaction(async (tx: any) => {
+                // not awaited: the transaction ends while the hook is still waiting
+                pending = Promise.resolve((onTxClient ? tx.$use(plugin) : tx).user.findMany()).catch(() => undefined);
+                await entered;
+                // the hook goes on right after the commit or rollback is sent, before it has come back
+                setImmediate(openGate);
+                if (rollback) {
+                    throw new Error('rollback');
+                }
+            });
+            await (rollback ? expect(transaction).rejects.toThrow('rollback') : transaction);
+            await noDeadlock(pending!);
+            expect(hookResult).toBeInstanceOf(Error);
+            expect((hookResult as Error).message).toContain('Transaction has already ended');
+            await expect(_client.user.count()).resolves.toBe(0);
+        };
+        await run(true, true, 'late1@test.com');
+        await run(true, false, 'late2@test.com');
+        await run(false, true, 'late3@test.com');
+        await run(false, false, 'late4@test.com');
+    });
+
     it('keeps the connection away from other requests while a query the hook did not await still uses it', async () => {
         let childEntered!: () => void;
         const entered = new Promise<void>((resolve) => (childEntered = resolve));
@@ -548,19 +591,34 @@ describe('onKyselyQuery hook making nested queries', () => {
         expect(counts).toEqual([1]);
     });
 
-    it('lets a hook query while a query another hook did not await is running', async () => {
-        let background: Promise<unknown> | undefined;
+    it('lets a hook query while something another hook did not await is running', async () => {
         const starter = {
             id: 'starter',
-            onKyselyQuery({ client, query, proceed }: any) {
-                background ??= client.$unuseAll().user.create({ data: { email: 'background@test.com' } });
-                return proceed(query);
+            async onKyselyQuery({ client, query, proceed }: any) {
+                let hasEntered!: () => void;
+                const entered = new Promise<void>((resolve) => (hasEntered = resolve));
+                let openGate!: () => void;
+                const gate = new Promise<void>((resolve) => (openGate = resolve));
+                // not awaited, and still using the connection while `proceed` runs
+                const background = client.$unuseAll().$transaction(async (tx: any) => {
+                    await tx.user.create({ data: { email: 'background@test.com' } });
+                    hasEntered();
+                    await gate;
+                });
+                // a ZenStack promise only starts once it's consumed
+                background.catch(() => undefined);
+                await entered;
+                try {
+                    return await proceed(query);
+                } finally {
+                    openGate();
+                }
             },
         };
         const counts: number[] = [];
         const client = (_client.$use(countingPlugin(counts)) as any).$use(starter);
-        await expect(noDeadlock(client.user.findMany())).resolves.toBeDefined();
-        await noDeadlock(background!);
+        await expect(noDeadlock(client.user.findMany())).resolves.toHaveLength(1);
+        expect(counts).toEqual([1]);
         await expect(_client.user.count()).resolves.toBe(1);
     });
 });

@@ -72,6 +72,12 @@ function isMutationHooksSuppressed(executor: QueryExecutor | undefined) {
     return executor instanceof ZenStackQueryExecutor && executor.mutationHooksSuppressed;
 }
 
+// built once: clients are derived often, e.g. for every transaction and hooked query
+const diagnosticsSchema = z.object({
+    slowQueryThresholdMs: z.number().nonnegative().optional(),
+    slowQueryMaxRecords: z.int().nonnegative().or(z.literal(Infinity)).optional(),
+});
+
 function holdsConnection(executor: QueryExecutor | undefined) {
     return executor instanceof ZenStackQueryExecutor && executor.holdsConnection;
 }
@@ -364,10 +370,6 @@ export class ClientImpl {
         }
 
         if (options.diagnostics) {
-            const diagnosticsSchema = z.object({
-                slowQueryThresholdMs: z.number().nonnegative().optional(),
-                slowQueryMaxRecords: z.int().nonnegative().or(z.literal(Infinity)).optional(),
-            });
             const parseResult = diagnosticsSchema.safeParse(options.diagnostics);
             if (!parseResult.success) {
                 throw createConfigError(`Invalid diagnostics configuration: ${formatError(parseResult.error)}`);
