@@ -76,17 +76,28 @@ const DEFAULT_MAX_SLOW_RECORDS = 100;
 /**
  * Provides the connection a running query holds to the client given to that query's `onKyselyQuery`
  * hooks. A hook runs while its query holds the connection, so a query the hook awaits can't wait for
- * the connection the way other queries do: inside a transaction, or with a single-connection pool,
- * it would wait for itself. Until the query releases the connection, queries made through the hook's
- * client run on it directly; afterwards they get their connection as the executor's other queries do.
+ * the connection the way other queries do: inside a transaction, or with a pool that has no other
+ * connection to give, it would wait for itself.
+ *
+ * Until the hooked query lets go of the connection, the queries and transactions started through the
+ * hook's client run on it, one at a time, as on any single connection. The hooked query lets go only
+ * once they're all done, so that the connection can't go back to the pool under one a hook didn't
+ * await. Afterwards the client gets its connections as the executor's other clients do.
  *
  * A client made for a query that runs in a transaction belongs to that transaction: it's marked as
  * in-transaction, so once the transaction has ended it fails instead of running outside of it.
+ *
+ * What a hook's client can't do:
+ * - Run something from inside something else it's running, e.g. use it, rather than the transaction
+ *   client, in the callback of a `$transaction` it started: that waits for itself. A query's own hooks
+ *   are fine, they get their own client.
+ * - Keep the hooked query's own statement apart from a query the hook didn't await: `proceed` runs on
+ *   the connection right away, as a hook may call it in a transaction it started.
  */
 class HeldConnectionProvider implements ConnectionProvider {
     private released = false;
-    // the queries running on the held connection, each as a promise that never rejects
-    private readonly running = new Set<Promise<unknown>>();
+    // settles when everything started on the held connection so far is done; never rejects
+    private queue: Promise<unknown> = Promise.resolve();
 
     constructor(
         private readonly connection: DatabaseConnection,
@@ -96,13 +107,16 @@ class HeldConnectionProvider implements ConnectionProvider {
     ) {}
 
     /**
-     * Stops providing the held connection. Settles once the queries still running on it are done:
-     * a hook may have started one without awaiting it, and the connection must not go back to the
-     * pool, where another request could take it, under a running query.
+     * Stops providing the held connection, once nothing runs on it anymore.
      */
     async release() {
+        // more can be started while waiting, by what's running or by the hook's unawaited code
+        let pending: Promise<unknown>;
+        do {
+            pending = this.queue;
+            await pending;
+        } while (pending !== this.queue);
         this.released = true;
-        await Promise.all(this.running);
     }
 
     async provideConnection<T>(
@@ -111,16 +125,15 @@ class HeldConnectionProvider implements ConnectionProvider {
     ): Promise<T> {
         const isInHeldTransaction = this.isInHeldTransaction;
         if (!this.released) {
-            // the transaction can end under a running query that its callback didn't await
-            if (isInHeldTransaction && !isInHeldTransaction(this.connection)) {
-                throw new Error('Transaction has already ended');
-            }
-            const result = consumer(this.connection);
-            const done = () => {
-                this.running.delete(settled);
-            };
-            const settled: Promise<void> = result.then(done, done);
-            this.running.add(settled);
+            const result = this.queue.then(() => {
+                // the transaction can end under a running query that its callback didn't await
+                if (isInHeldTransaction && !isInHeldTransaction(this.connection)) {
+                    throw new Error('Transaction has already ended');
+                }
+                return consumer(this.connection);
+            });
+            const ignore = () => {};
+            this.queue = result.then(ignore, ignore);
             return result;
         }
         if (!isInHeldTransaction) {

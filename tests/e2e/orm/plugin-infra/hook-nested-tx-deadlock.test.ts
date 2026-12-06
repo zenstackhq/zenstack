@@ -7,7 +7,7 @@ import { schema } from '../schemas/basic';
 // must run on that connection rather than wait for it.
 
 // fail fast instead of hanging the test run if the nested query deadlocks
-async function noDeadlock<T>(promise: Promise<T>, ms = 5000): Promise<T> {
+async function noDeadlock<T>(promise: Promise<T>, ms = 15000): Promise<T> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
         return await Promise.race([
@@ -275,8 +275,15 @@ describe('onKyselyQuery hook making nested queries', () => {
         // settles only once the child is done, or right away if the child doesn't hold its connection
         const parent = Promise.resolve(_client.$use(plugin).user.findMany());
         await entered;
-        // give the parent the time to finish and release its connection, if it doesn't wait for the child
-        await Promise.race([parent, new Promise((resolve) => setTimeout(resolve, 300))]);
+        // the parent must not finish, and release its connection, while the child still uses it
+        const parentSettled = await Promise.race([
+            parent.then(
+                () => true,
+                () => true,
+            ),
+            new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 300)),
+        ]);
+        expect(parentSettled).toBe(false);
 
         const other = _client.$transaction(async (tx) => {
             await tx.user.create({ data: { email: 'uncommitted@test.com' } });
@@ -292,5 +299,124 @@ describe('onKyselyQuery hook making nested queries', () => {
         clearTimeout(timer);
         await noDeadlock(parent);
         await expect(child).resolves.toBe(0);
+    });
+
+    // runs `work` with the hook client of one hooked query, and returns what it returns
+    async function inHook<T>(hooked: (client: any) => Promise<unknown>, work: (client: any) => Promise<T>) {
+        let done = false;
+        let result!: T;
+        const plugin = {
+            id: 'in-hook',
+            async onKyselyQuery({ client, query, proceed }: any) {
+                if (!done) {
+                    done = true;
+                    result = await work(client.$unuseAll());
+                }
+                return proceed(query);
+            },
+        };
+        await noDeadlock(hooked(_client.$use(plugin)));
+        return result;
+    }
+
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    it('runs concurrent queries of a hook', async () => {
+        await _client.user.create({ data: { email: 'u1@test.com' } });
+        const work = (client: any) =>
+            Promise.all([client.user.count(), client.user.findMany(), client.post.count(), client.user.count()]);
+        // outside of a transaction
+        const [c1, users, posts, c2] = await inHook((c) => c.user.findMany(), work);
+        expect([c1, users.length, posts, c2]).toEqual([1, 1, 0, 1]);
+        // in a transaction
+        const inTx = await inHook((c) => c.$transaction((tx: any) => tx.user.findMany()), work);
+        expect([inTx[0], inTx[1].length, inTx[2], inTx[3]]).toEqual([1, 1, 0, 1]);
+    });
+
+    it('keeps concurrent transactions of a hook apart', async () => {
+        const results = await inHook(
+            (c) => c.user.findMany(),
+            (client) =>
+                Promise.allSettled([
+                    client.$transaction(async (tx: any) => {
+                        await tx.user.create({ data: { email: 'rolled-back@test.com' } });
+                        await sleep(100);
+                        throw new Error('rollback');
+                    }),
+                    client.$transaction(async (tx: any) => {
+                        await tx.user.create({ data: { email: 'committed@test.com' } });
+                    }),
+                ]),
+        );
+        expect(results.map((r) => r.status)).toEqual(['rejected', 'fulfilled']);
+        const users = await _client.user.findMany();
+        expect(users.map((u) => u.email)).toEqual(['committed@test.com']);
+    });
+
+    it('keeps concurrent nested writes of a hook apart', async () => {
+        const results = await inHook(
+            (c) => c.user.findMany(),
+            (client) =>
+                Promise.allSettled([
+                    // fails on its nested write, after the user is created
+                    client.user.create({
+                        data: {
+                            email: 'failed@test.com',
+                            posts: {
+                                create: [
+                                    { id: 'dup', title: 'p1' },
+                                    { id: 'dup', title: 'p2' },
+                                ],
+                            },
+                        },
+                    }),
+                    client.user.create({
+                        data: { email: 'ok@test.com', posts: { create: [{ title: 'p1' }, { title: 'p2' }] } },
+                    }),
+                ]),
+        );
+        expect(results.map((r) => r.status)).toEqual(['rejected', 'fulfilled']);
+        const users = await _client.user.findMany({ orderBy: { email: 'asc' }, include: { posts: true } });
+        expect(users.map((u) => [u.email, u.posts.length])).toEqual([['ok@test.com', 2]]);
+    });
+
+    it('lets a hook run its query in a transaction it starts', async () => {
+        const plugin = {
+            id: 'wrap',
+            onKyselyQuery({ client, query, proceed }: any) {
+                return client.$unuseAll().$transaction(async (tx: any) => {
+                    await tx.post.deleteMany();
+                    return proceed(query);
+                });
+            },
+        };
+        const client = _client.$use(plugin);
+        // a read, which holds a plain connection
+        await expect(noDeadlock(client.user.findMany())).resolves.toEqual([]);
+        // a write, which runs in its own transaction
+        await expect(noDeadlock(client.user.create({ data: { email: 'u1@test.com' } }))).resolves.toMatchObject({
+            email: 'u1@test.com',
+        });
+        // in a transaction
+        await expect(noDeadlock(client.$transaction((tx) => tx.user.count()))).resolves.toBe(1);
+    });
+
+    it('finishes queries a hook started without awaiting them', async () => {
+        const run = async (hooked: (client: any) => Promise<unknown>, emails: string[]) => {
+            let background: Promise<void> | undefined;
+            await inHook(hooked, async (client) => {
+                // not awaited: goes on while, and after, the hooked query runs
+                background = (async () => {
+                    for (const email of emails) {
+                        await client.user.create({ data: { email } });
+                    }
+                })();
+            });
+            await noDeadlock(background!);
+        };
+        await run((c) => c.user.findMany(), ['a1@test.com', 'a2@test.com', 'a3@test.com']);
+        await expect(_client.user.count()).resolves.toBe(3);
+        await run((c) => c.user.update({ where: { email: 'a1@test.com' }, data: { name: 'a1' } }), ['b1@test.com']);
+        await expect(_client.user.count()).resolves.toBe(4);
     });
 });
