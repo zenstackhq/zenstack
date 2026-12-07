@@ -195,6 +195,48 @@ describe('applyMutation', () => {
             expect(result?.[0]).toHaveProperty('role', 'user');
         });
 
+        it('applies default values for fields named like Object.prototype members', async () => {
+            const withDefault = (name: string) => ({
+                ...createField(name, 'String'),
+                attributes: [
+                    { name: '@default', args: [{ value: { kind: 'literal' as const, value: `default ${name}` } }] },
+                ],
+            });
+            const schema = createSchema({
+                User: {
+                    name: 'User',
+                    fields: {
+                        // an id field too, which gets a generated value
+                        valueOf: createField('valueOf', 'String'),
+                        name: createField('name', 'String'),
+                        toString: withDefault('toString'),
+                        constructor: withDefault('constructor'),
+                    },
+                    uniqueFields: {},
+                    idFields: ['valueOf'],
+                },
+            });
+
+            const result = await applyMutation(
+                'User',
+                'findMany',
+                [],
+                'User',
+                'create',
+                { data: { name: 'Bob' } },
+                schema,
+                undefined,
+            );
+
+            expect(Object.entries(result?.[0])).toEqual(
+                expect.arrayContaining([
+                    ['toString', 'default toString'],
+                    ['constructor', 'default constructor'],
+                    ['valueOf', expect.stringMatching(/^[0-9a-f-]+$/)],
+                ]),
+            );
+        });
+
         it('applies enum default values for fields', async () => {
             const schema = createSchema({
                 User: {
