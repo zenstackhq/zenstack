@@ -96,9 +96,10 @@ export class ZenStackDriver implements Driver {
 
     async commitTransaction(connection: DatabaseConnection): Promise<void> {
         const callbacks = this.#txConnections.get(connection);
-        // The transaction is over as soon as its commit is sent, not when that comes back: delete
-        // from the map first, so nothing takes the connection to still be in the transaction
-        // meanwhile. It also avoids accidental re-triggering of the callbacks.
+        // Remove the connection from the map before sending the commit, not after it returns.
+        // Otherwise a query arriving while the commit is in flight would see the connection as still
+        // in the transaction, but would actually run after it. This also keeps the callbacks from
+        // being triggered twice.
         this.#txConnections.delete(connection);
         const result = await this.#driver.commitTransaction(connection);
         if (callbacks) {
@@ -115,7 +116,8 @@ export class ZenStackDriver implements Driver {
     }
 
     async rollbackTransaction(connection: DatabaseConnection): Promise<void> {
-        // as for a commit, the transaction is over as soon as its rollback is sent
+        // remove the connection from the map before sending the rollback, for the same reason as in
+        // `commitTransaction`
         this.#txConnections.delete(connection);
         return await this.#driver.rollbackTransaction(connection);
     }

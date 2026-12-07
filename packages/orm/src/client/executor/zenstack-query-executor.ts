@@ -74,47 +74,60 @@ type CallAfterMutationHooksArgs = {
 const DEFAULT_MAX_SLOW_RECORDS = 100;
 
 /**
- * Provides the connection a running query holds to the client given to that query's `onKyselyQuery`
- * hooks. A hook runs while its query holds the connection, so a query the hook awaits can't wait for
- * the connection the way other queries do: inside a transaction, or with a pool that has no other
- * connection to give, it would wait for itself.
+ * The connection provider of the client passed to `onKyselyQuery` hooks. It makes that client run
+ * its queries on the connection the hooked query is already holding.
  *
- * Until the hooked query lets go of the connection, the queries and transactions started through the
- * hook's client run on it, one at a time, as on any single connection. The hooked query lets go only
- * once they're all done, so that the connection can't go back to the pool under one a hook didn't
- * await. Afterwards the client gets its connections as the executor's other clients do.
+ * Why: a hook runs while the hooked query holds a connection. If the hook awaited a query that asked
+ * for a connection in the usual way, that query could end up waiting for the very connection the
+ * hooked query holds: always inside a transaction, and outside one whenever the pool has no other
+ * free connection (e.g. SQLite). The hooked query would then never finish.
  *
- * A client made for a query that runs in a transaction belongs to that transaction: it's marked as
- * in-transaction, so once the transaction has ended it fails instead of running outside of it.
+ * How it behaves:
+ * - While the hooked query is running, queries and transactions started through the hook's client
+ *   run on the held connection, one after another, in the order they were started.
+ * - The hooked query releases the connection only after all of them have finished, including those
+ *   the hook did not await. Otherwise such a query could still be running on the connection after
+ *   it has gone back to the pool and been given to another request.
+ * - If the hooked query runs in a transaction, the hook's client belongs to that transaction. It is
+ *   marked as a transaction client, and once the transaction has ended its queries fail with
+ *   "Transaction has already ended" instead of running outside the transaction.
+ * - If the hooked query does not run in a transaction, the hook's client gets connections from
+ *   the pool after the hooked query has released the connection, like any other client.
  *
- * A hook may call `proceed` from inside something it's running through its client, such as a
- * transaction it started. What `proceed` runs, the query's other hooks included, can't wait for that
- * to finish. So `proceed` runs the hooked statement on the connection right away, and each hook of a
- * query gets a client with a provider of its own, on the same connection.
+ * Each hook of a query gets its own client and its own provider on the same connection. A hook may
+ * call `proceed` while a transaction it started through its client is still open, i.e. from inside
+ * the `$transaction` callback. That transaction waits for `proceed`, and `proceed` runs the remaining
+ * hooks. If those hooks shared the first hook's client, their queries would wait for that transaction
+ * to finish, and neither side could continue. For the same reason, `proceed` runs the hooked
+ * statement directly on the connection, without waiting in line.
  *
- * What a hook's client can't do:
- * - Run something from inside something else it's running, e.g. use it, rather than the transaction
- *   client, in the callback of a `$transaction` it started: that waits for itself. A query's own hooks
- *   are fine, they get their own client.
- * - Keep what `proceed` runs apart from a query the hook didn't await.
+ * Limitations:
+ * - A hook must not use its client inside the callback of a `$transaction` (or `$qb.connection()`)
+ *   that it started through that same client. The query would wait for the transaction to finish,
+ *   while the transaction waits for the query. Use the transaction client passed to the callback.
+ * - If a hook starts a query without awaiting it and then calls `proceed`, the hooked statement and
+ *   the remaining hooks' queries can run on the connection at the same time as that query.
  */
 class HeldConnectionProvider implements ConnectionProvider {
     private released = false;
-    // settles when everything started on the held connection so far is done; never rejects
+    // resolves when all queries and transactions started through this provider so far have finished;
+    // never rejects
     private queue: Promise<unknown> = Promise.resolve();
 
     constructor(
         private readonly connection: DatabaseConnection,
         private readonly fallback: ConnectionProvider,
-        // for a connection held in a transaction, tells whether a connection is still in that transaction
+        // set when the held connection is in a transaction: returns whether the given connection is
+        // still in that same transaction
         private readonly isInHeldTransaction: ((connection: DatabaseConnection) => boolean) | undefined,
     ) {}
 
     /**
-     * Stops providing the held connection, once nothing runs on it anymore.
+     * Waits until every query and transaction started through this provider has finished, then
+     * stops providing the held connection.
      */
     async release() {
-        // more can be started while waiting, by what's running or by the hook's unawaited code
+        // new queries can be started while we wait, so wait again until none were added
         let pending: Promise<unknown>;
         do {
             pending = this.queue;
@@ -130,7 +143,8 @@ class HeldConnectionProvider implements ConnectionProvider {
         const isInHeldTransaction = this.isInHeldTransaction;
         if (!this.released) {
             const result = this.queue.then(() => {
-                // the transaction can end under a running query that its callback didn't await
+                // the transaction may have ended while this query was waiting in line, if the code
+                // that started the hooked query did not await it
                 if (isInHeldTransaction && !isInHeldTransaction(this.connection)) {
                     throw new Error('Transaction has already ended');
                 }
@@ -144,7 +158,7 @@ class HeldConnectionProvider implements ConnectionProvider {
             return this.fallback.provideConnection(consumer, options);
         }
         return this.fallback.provideConnection((connection) => {
-            // the fallback may not know about the transaction's end, or may provide pool connections
+            // the fallback may provide a connection that is not, or no longer, in the transaction
             if (!isInHeldTransaction(connection)) {
                 throw new Error('Transaction has already ended');
             }
@@ -314,10 +328,8 @@ export class ZenStackQueryExecutor extends DefaultQueryExecutor {
             return proceed(queryNode);
         }
 
-        // Queries a hook makes run on the connection this query holds. Each hook gets a client of its
-        // own: a hook may call `proceed` from inside something it runs through its client, e.g. a
-        // transaction it wrapped `proceed` in, and a query the next hook made through that same client
-        // would wait for it, while it waits for `proceed`.
+        // Calls the hook at `index`, giving it a client that runs on the connection this query holds.
+        // Each hook gets its own client and provider, see `HeldConnectionProvider` for why.
         const callHook = async (
             index: number,
             query: RootOperationNode,
@@ -326,7 +338,8 @@ export class ZenStackQueryExecutor extends DefaultQueryExecutor {
             if (index < 0) {
                 return proceed(query);
             }
-            // the transaction can be one that the calling hook started
+            // the transaction the connection is in right now; it can be one that an outer hook started
+            // around its `proceed` call
             const transaction = this.driver.getTransactionToken(connection);
             const heldConnection = new HeldConnectionProvider(
                 connection,
@@ -338,7 +351,7 @@ export class ZenStackQueryExecutor extends DefaultQueryExecutor {
                     client: this.createHookClient(heldConnection, transaction !== undefined),
                     schema: this.client.$schema,
                     query,
-                    // once this hook's client lets go of the connection, it goes through the caller's
+                    // the next hook's provider falls back to this hook's provider
                     proceed: (q: RootOperationNode) => callHook(index - 1, q, heldConnection),
                 });
             } finally {
