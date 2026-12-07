@@ -400,7 +400,11 @@ describe('ZenStack Better Auth adapter with a database', () => {
 
             await expect(
                 adapter.transaction(async (trx) => {
-                    await trx.consumeOne({ model: 'oneTimeToken', where: [{ field: 'identifier', value: 'verify' }] });
+                    const where = [{ field: 'identifier', value: 'verify' }];
+                    await expect(trx.consumeOne({ model: 'oneTimeToken', where })).resolves.toMatchObject({
+                        id: 'ott-1',
+                    });
+                    await expect(trx.findOne({ model: 'oneTimeToken', where })).resolves.toBeNull();
                     throw new Error('rollback');
                 }),
             ).rejects.toThrow('rollback');
@@ -498,6 +502,9 @@ describe('ZenStack Better Auth adapter with a database', () => {
                         where: [{ field: 'id', value: 'counter-1' }],
                         increment: { remaining: -1 },
                     });
+                    await expect(
+                        trx.findOne({ model: 'usageCounter', where: [{ field: 'id', value: 'counter-1' }] }),
+                    ).resolves.toMatchObject({ remaining: 0 });
                     throw new Error('rollback');
                 }),
             ).rejects.toThrow('rollback');
