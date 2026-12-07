@@ -157,6 +157,11 @@ class HeldConnectionProvider implements ConnectionProvider {
         if (!isInHeldTransaction) {
             return this.fallback.provideConnection(consumer, options);
         }
+        // Check before asking the fallback: if the transaction has ended, the fallback may have to wait
+        // for a connection, and whoever holds that connection may be waiting for this query.
+        if (!isInHeldTransaction(this.connection)) {
+            throw new Error('Transaction has already ended');
+        }
         return this.fallback.provideConnection((connection) => {
             // the fallback may provide a connection that is not, or no longer, in the transaction
             if (!isInHeldTransaction(connection)) {
@@ -328,6 +333,9 @@ export class ZenStackQueryExecutor extends DefaultQueryExecutor {
             return proceed(queryNode);
         }
 
+        // the transaction this query was started in, if any
+        const queryTransaction = this.driver.getTransactionToken(connection);
+
         // Calls the hook at `index`, giving it a client that runs on the connection this query holds.
         // Each hook gets its own client and provider, see `HeldConnectionProvider` for why.
         const callHook = async (
@@ -335,12 +343,18 @@ export class ZenStackQueryExecutor extends DefaultQueryExecutor {
             query: RootOperationNode,
             fallback: ConnectionProvider,
         ): Promise<any> => {
-            if (index < 0) {
-                return proceed(query);
-            }
             // the transaction the connection is in right now; it can be one that an outer hook started
             // around its `proceed` call
             const transaction = this.driver.getTransactionToken(connection);
+            if (queryTransaction && transaction !== queryTransaction) {
+                // The query was started in a transaction that has ended since, because the code that
+                // started the query did not await it. The connection may be back in the pool, or in
+                // another transaction by now: neither the remaining hooks nor the statement may use it.
+                throw new Error('Transaction has already ended');
+            }
+            if (index < 0) {
+                return proceed(query);
+            }
             const heldConnection = new HeldConnectionProvider(
                 connection,
                 fallback,

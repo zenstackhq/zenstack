@@ -149,8 +149,8 @@ describe('onKyselyQuery hook making nested queries', () => {
             },
         };
         await _client.$transaction((tx) => (tx as any).$use(plugin).user.count());
-        await expect(hookClient.$unuseAll().user.count()).rejects.toThrow('Transaction is already committed');
-        await expect(hookClient.user.count()).rejects.toThrow('Transaction is already committed');
+        await expect(hookClient.$unuseAll().user.count()).rejects.toThrow('Transaction has already ended');
+        await expect(hookClient.user.count()).rejects.toThrow('Transaction has already ended');
     });
 
     it('works with a client derived repeatedly from the hook client', async () => {
@@ -286,6 +286,81 @@ describe('onKyselyQuery hook making nested queries', () => {
         await run(true, false, 'late2@test.com');
         await run(false, true, 'late3@test.com');
         await run(false, false, 'late4@test.com');
+    });
+
+    it('rejects a hook client of an ended transaction used inside a later transaction', async () => {
+        const stash: { client?: any } = {};
+        // the mutation is wrapped in a transaction, which the hook client belongs to
+        await _client.$use(stashingPlugin(stash)).user.create({ data: { email: 'u1@test.com' } });
+        // the later transaction may hold the only connection: the query must not wait for one
+        await expect(
+            noDeadlock(
+                _client.$transaction(async (tx) => {
+                    await tx.user.count();
+                    return stash.client.$unuseAll().user.count();
+                }),
+            ),
+        ).rejects.toThrow('Transaction has already ended');
+    });
+
+    it('stops a query whose transaction ended before its hooks were done', async () => {
+        // `inner` is given to a second plugin, whose hook must not run after the transaction ended
+        const run = async (hooked: (client: any) => Promise<unknown>, inner?: (client: any) => Promise<void>) => {
+            let hookEntered!: () => void;
+            const entered = new Promise<void>((resolve) => (hookEntered = resolve));
+            let openGate!: () => void;
+            const gate = new Promise<void>((resolve) => (openGate = resolve));
+            const pausing = {
+                id: 'pausing',
+                async onKyselyQuery({ query, proceed }: any) {
+                    hookEntered();
+                    await gate;
+                    return proceed(query);
+                },
+            };
+            const innerPlugin = {
+                id: 'inner',
+                async onKyselyQuery({ client, query, proceed }: any) {
+                    await inner!(client.$unuseAll());
+                    return proceed(query);
+                },
+            };
+            let pending: Promise<unknown> | undefined;
+            await _client.$transaction(async (tx) => {
+                let client: any = tx;
+                if (inner) {
+                    client = client.$use(innerPlugin);
+                }
+                // not awaited: the transaction commits while the outer hook is still waiting
+                pending = Promise.resolve(hooked(client.$use(pausing))).then(
+                    () => 'done',
+                    (err: Error) => err,
+                );
+                await entered;
+            });
+            // another transaction, which gets the same connection if there's only one
+            await _client.$transaction(async (tx) => {
+                await tx.user.create({ data: { email: `other${Date.now()}@test.com` } });
+                openGate();
+                const result = await noDeadlock(pending!);
+                expect(result).toBeInstanceOf(Error);
+                expect((result as Error).message).toContain('Transaction has already ended');
+            });
+        };
+
+        // the next hook isn't run, so it can't query in the other transaction
+        const counts: number[] = [];
+        await run(
+            (client) => client.user.findMany(),
+            async (client) => {
+                counts.push(await client.user.count());
+            },
+        );
+        expect(counts).toEqual([]);
+
+        // the statement isn't run either
+        await run((client) => client.user.create({ data: { email: 'late@test.com' } }));
+        await expect(_client.user.findUnique({ where: { email: 'late@test.com' } })).resolves.toBeNull();
     });
 
     it('keeps the connection away from other requests while a query the hook did not await still uses it', async () => {
