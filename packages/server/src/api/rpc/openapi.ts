@@ -555,6 +555,7 @@ export class RPCApiSpecGenerator<Schema extends SchemaDef = SchemaDef> {
 
         const operations: SchemaObject = {
             type: 'array',
+            minItems: 1,
             items: {
                 type: 'object',
                 properties: {

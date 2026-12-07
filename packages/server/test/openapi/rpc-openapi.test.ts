@@ -297,6 +297,7 @@ describe('RPC OpenAPI spec generation - shared schemas', () => {
         expect(envelope.properties.meta).toBeDefined();
         const ops = envelope.properties.ops;
         expect(ops.type).toBe('array');
+        expect(ops.minItems).toBe(1);
         expect(ops.items.properties.model).toBeDefined();
         expect(ops.items.properties.op).toBeDefined();
         expect(ops.items.required).toContain('model');
@@ -308,6 +309,7 @@ describe('RPC OpenAPI spec generation - shared schemas', () => {
         expect(schema.oneOf).toHaveLength(2);
         const legacy = schema.oneOf.find((s: any) => s.type === 'array');
         expect(legacy.deprecated).toBe(true);
+        expect(legacy.minItems).toBe(1);
         expect(legacy.items.required).toEqual(['model', 'op']);
     });
 

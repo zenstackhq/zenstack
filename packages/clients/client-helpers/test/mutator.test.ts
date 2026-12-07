@@ -197,10 +197,10 @@ describe('applyMutation', () => {
 
         it('applies default values for fields named like Object.prototype members', async () => {
             const withDefault = (name: string) => ({
-                name,
-                type: 'String',
-                optional: false,
-                attributes: [{ name: '@default', args: [{ value: { kind: 'literal', value: `default ${name}` } }] }],
+                ...createField(name, 'String'),
+                attributes: [
+                    { name: '@default', args: [{ value: { kind: 'literal' as const, value: `default ${name}` } }] },
+                ],
             });
             const schema = createSchema({
                 User: {
