@@ -221,14 +221,25 @@ export class RPCApiHandler<Schema extends SchemaDef = SchemaDef> implements ApiH
             return this.makeBadInputErrorResponse(`unsupported transaction type: ${type}`);
         }
 
-        if (!requestBody || !Array.isArray(requestBody) || requestBody.length === 0) {
-            return this.makeBadInputErrorResponse('request body must be a non-empty array of operations');
+        // The request body is `{ ops: [...], meta?: { serialization } }`. A bare array of
+        // operations is also accepted for backward compatibility.
+        let operations: unknown = requestBody;
+        if (requestBody && typeof requestBody === 'object' && !Array.isArray(requestBody)) {
+            const { result, error } = await this.processRequestPayload(requestBody);
+            if (error) {
+                return this.makeBadInputErrorResponse(error);
+            }
+            operations = (result as any)?.ops;
+        }
+
+        if (!operations || !Array.isArray(operations) || operations.length === 0) {
+            return this.makeBadInputErrorResponse('"ops" must be a non-empty array of operations');
         }
 
         const processedOps: Array<{ model: string; op: string; args: unknown }> = [];
 
-        for (let i = 0; i < requestBody.length; i++) {
-            const item = requestBody[i];
+        for (let i = 0; i < operations.length; i++) {
+            const item = operations[i];
             if (!item || typeof item !== 'object') {
                 return this.makeBadInputErrorResponse(`operation at index ${i} must be an object`);
             }
