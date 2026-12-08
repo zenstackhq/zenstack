@@ -218,7 +218,11 @@ function createMutate(
             const defaultArg = defaultAttr?.args?.[0]?.value;
             // other default value (enum defaults carry member names), unless already set, e.g. a foreign
             // key assigned by a `connect` of a relation declared before it
-            if ((defaultArg?.kind === 'literal' || defaultArg?.kind === 'enum') && insert[name] === undefined) {
+            if (
+                (defaultArg?.kind === 'literal' || defaultArg?.kind === 'enum') &&
+                // own property check: a field can be named like an `Object.prototype` member
+                (!Object.hasOwn(insert, name) || insert[name] === undefined)
+            ) {
                 insert[name] = defaultArg.value;
             }
         }
@@ -227,7 +231,7 @@ function createMutate(
     // add temp id value
     const idFields = getIdFields(schema, queryModel);
     idFields.forEach((f) => {
-        if (insert[f.name] === undefined) {
+        if (!Object.hasOwn(insert, f.name) || insert[f.name] === undefined) {
             if (f.type === 'Int' || f.type === 'BigInt') {
                 const currMax = Array.isArray(currentData)
                     ? Math.max(
