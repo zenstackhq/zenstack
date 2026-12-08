@@ -553,6 +553,22 @@ export class RPCApiSpecGenerator<Schema extends SchemaDef = SchemaDef> {
             modelEntitySchemas[modelName] = this.buildModelEntitySchema(this.schema.models[modelName]!);
         }
 
+        const operations: SchemaObject = {
+            type: 'array',
+            minItems: 1,
+            items: {
+                type: 'object',
+                properties: {
+                    model: { type: 'string' },
+                    op: {
+                        type: 'string',
+                        enum: [...CoreCrudOperations],
+                    },
+                    args: { type: 'object' },
+                },
+                required: ['model', 'op'],
+            },
+        };
         return {
             ...enumSchemas,
             ...typeDefSchemas,
@@ -591,32 +607,24 @@ export class RPCApiSpecGenerator<Schema extends SchemaDef = SchemaDef> {
                 required: ['error'],
             },
             _rpcTransactionRequest: {
-                type: 'object',
-                properties: {
-                    ops: {
-                        type: 'array',
-                        items: {
-                            type: 'object',
-                            properties: {
-                                model: { type: 'string' },
-                                op: {
-                                    type: 'string',
-                                    enum: [...CoreCrudOperations],
-                                },
-                                args: { type: 'object' },
-                            },
-                            required: ['model', 'op'],
-                        },
-                    },
-                    meta: {
+                oneOf: [
+                    {
                         type: 'object',
                         properties: {
-                            serialization: {},
+                            ops: operations,
+                            meta: {
+                                type: 'object',
+                                properties: {
+                                    serialization: {},
+                                },
+                                description: 'SuperJSON serialization metadata',
+                            },
                         },
-                        description: 'SuperJSON serialization metadata',
+                        required: ['ops'],
                     },
-                },
-                required: ['ops'],
+                    // still accepted for backward compatibility
+                    { ...operations, deprecated: true, description: 'Legacy form: a bare array of operations' },
+                ],
             },
         };
     }

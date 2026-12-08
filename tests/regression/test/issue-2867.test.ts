@@ -177,6 +177,26 @@ model Post {
             await expect(readIds('hasSome(statuses, statuses)', true)).resolves.toEqual([1, 2, 3]);
         });
 
+        it('array function with an enum field as its argument', async () => {
+            await expect(readIds('has(statuses, status)', true)).resolves.toEqual([1, 2, 3]);
+        });
+
+        it('array function on a related array field, with an enum field as its argument', async () => {
+            await expect(readIds('has(author.statuses, status)', true)).resolves.toEqual([1, 2]);
+        });
+
+        it('array function with a related array field as its argument', async () => {
+            await expect(readIds('hasSome(statuses, author.statuses)', true)).resolves.toEqual([1, 2]);
+        });
+
+        it('array function on a related array field, with an array field as its argument', async () => {
+            await expect(readIds('hasEvery(author.statuses, statuses)', true)).resolves.toEqual([1]);
+        });
+
+        it('array field equals a related array field', async () => {
+            await expect(readIds('statuses == author.statuses', true)).resolves.toEqual([]);
+        });
+
         it('auth() array member has enum literal', async () => {
             await expect(readIds('has(auth().statuses, ACTIVE)', true)).resolves.toEqual([1, 2, 3]);
         });
@@ -480,7 +500,8 @@ model Post {
                 } as any,
             );
             await db.$setAuth({ id: 1, status: 'ACTIVE', ...(isPg ? { statuses: ['ACTIVE'] } : {}) }).post.findMany();
-            return sqls.at(-1)!.replace(/^.* where /is, '');
+            // everything after the first `where`, so that subqueries of the policy filter are included
+            return sqls.at(-1)!.replace(/^.*? where /is, '');
         }
 
         it.each([
@@ -491,6 +512,11 @@ model Post {
             'status == auth().status',
             'status == prev',
             'status == null',
+            // a field read through a relation is a subquery
+            'status == author.status',
+            'author.status == prev',
+            'author.status == ACTIVE',
+            'author.posts?[status == this.author.status]',
         ])('%s', async (rule) => {
             await expect(whereClause(rule)).resolves.not.toMatch(/case when|cast\(/i);
         });
@@ -505,6 +531,11 @@ model Post {
                 'hasSome(statuses, [ACTIVE, DRAFT])',
                 'hasEvery(statuses, [ACTIVE])',
                 'statuses == auth().statuses',
+                'has(statuses, prev)',
+                'has(author.statuses, prev)',
+                'prev in author.statuses',
+                'hasSome(statuses, author.statuses)',
+                'statuses == author.statuses',
             ])('%s', async (rule) => {
             await expect(whereClause(rule)).resolves.not.toMatch(/case when|unnest|cast\(/i);
         });

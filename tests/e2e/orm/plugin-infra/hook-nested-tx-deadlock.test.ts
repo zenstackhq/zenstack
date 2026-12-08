@@ -304,6 +304,7 @@ describe('onKyselyQuery hook making nested queries', () => {
     });
 
     it('stops a query whose transaction ended before its hooks were done', async () => {
+        let runs = 0;
         // `inner` is given to a second plugin, whose hook must not run after the transaction ended
         const run = async (hooked: (client: any) => Promise<unknown>, inner?: (client: any) => Promise<void>) => {
             let hookEntered!: () => void;
@@ -340,7 +341,7 @@ describe('onKyselyQuery hook making nested queries', () => {
             });
             // another transaction, which gets the same connection if there's only one
             await _client.$transaction(async (tx) => {
-                await tx.user.create({ data: { email: `other${Date.now()}@test.com` } });
+                await tx.user.create({ data: { email: `other${++runs}@test.com` } });
                 openGate();
                 const result = await noDeadlock(pending!);
                 expect(result).toBeInstanceOf(Error);
