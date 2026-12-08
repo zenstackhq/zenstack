@@ -18,6 +18,7 @@ import {
     OperationNodeTransformer,
     OperatorNode,
     type OrderByItemNode,
+    ParensNode,
     PrimitiveValueListNode,
     type QueryId,
     RawNode,
@@ -50,6 +51,7 @@ import {
     isEnumMemberName,
     stripAlias,
     unwrapEnumConversion,
+    type EnumConversion,
 } from '../query-utils';
 
 type Scope = {
@@ -367,6 +369,9 @@ export class QueryNameMapper extends OperationNodeTransformer {
      * - `'NAME' = any(name(x))` and `name(x) = any(name(y))` → `'value' = any(x)` and `x = any(y)`
      * - `name(x) = any(['NAME'])` → `x = any(['value'])`
      *
+     * `name(x)` is an enum conversion, or an expression that only passes conversions on (see
+     * {@link unwrapEnumNames}), e.g. `(select name(x) from ...)` or `ARRAY[name(x)]`.
+     *
      * Values in database representation are passed as untyped parameters, so that they're typed by
      * the expression they're compared with (e.g. a native enum column).
      *
@@ -380,8 +385,8 @@ export class QueryNameMapper extends OperationNodeTransformer {
         const optimizeOperands = (a: OperationNode, b: OperationNode): [OperationNode, OperationNode] | undefined => {
             const anyArg = this.unwrapAny(b);
             if (anyArg) {
-                // `a = any(array)`
-                const scalar = unwrapEnumConversion(a);
+                // `a = any(array)`; the array isn't looked for in a subquery, which `any` takes as a set of rows
+                const scalar = this.unwrapEnumNames(a);
                 const array = unwrapEnumConversion(anyArg);
                 let operands: [OperationNode, OperationNode] | undefined;
                 if (array?.array) {
@@ -400,11 +405,11 @@ export class QueryNameMapper extends OperationNodeTransformer {
                 return operands && [operands[0], FunctionNode.create('any', [operands[1]])];
             }
 
-            const conversion = unwrapEnumConversion(a);
+            const conversion = this.unwrapEnumNames(a);
             if (!conversion) {
                 return undefined;
             }
-            const other = unwrapEnumConversion(b);
+            const other = this.unwrapEnumNames(b);
             if (other) {
                 return other.enumType === conversion.enumType && other.array === conversion.array
                     ? [conversion.operand, other.operand]
@@ -477,11 +482,86 @@ export class QueryNameMapper extends OperationNodeTransformer {
     }
 
     /**
-     * The elements of an array constructor of values as the (PostgreSQL) dialect builds them:
-     * `ARRAY[v]` (`buildArrayContains`) and `CAST(ARRAY[v1, v2, ...] AS type[])` (`buildArrayValue`);
+     * If the node yields enum member names only by converting database values (see
+     * `BaseCrudDialect.buildEnumName`), returns the enum, and the node with the conversions removed,
+     * yielding the database values instead:
+     * - an enum conversion: its operand
+     * - a subquery selecting such an expression, e.g. a field read through a relation or from a
+     *   delegate base model: the subquery selecting the database values
+     * - an array constructor of such (scalar) expressions of one enum, e.g. `ARRAY[name(x)]`: the
+     *   constructor of the database values, without its (text) array type. PostgreSQL only: no other
+     *   dialect builds array constructors (see {@link getArrayConstructorElements})
+     *
+     * Returns `undefined` for anything else.
+     */
+    private unwrapEnumNames(node: OperationNode): EnumConversion | undefined {
+        const conversion = unwrapEnumConversion(node);
+        if (conversion) {
+            return conversion;
+        }
+
+        if (SelectQueryNode.is(node)) {
+            if (node.selections?.length !== 1 || node.setOperations?.length) {
+                return undefined;
+            }
+            const { alias, node: selected } = stripAlias(node.selections[0]!.selection);
+            const inner = this.unwrapEnumNames(selected);
+            if (!inner) {
+                return undefined;
+            }
+            // the parentheses keep the selection from being taken as a field selected for the query's
+            // result, which is mapped to member names (see `processEnumSelection`)
+            const selection = this.wrapAlias(ParensNode.create(inner.operand), alias);
+            const operand: SelectQueryNode = {
+                ...node,
+                selections: [SelectionNode.create(selection as SelectionNodeChild)],
+            };
+            return { ...inner, operand };
+        }
+
+        // PostgreSQL only: `ARRAY[...]` is PostgreSQL syntax, matched and rebuilt here in the form its
+        // dialect emits. Other dialects never produce it, so this branch isn't reached for them.
+        const elements = this.getArrayConstructorElements(node);
+        if (elements && elements.length > 0) {
+            const inners = elements.map((element) => this.unwrapEnumNames(element));
+            const enumType = inners[0]?.enumType;
+            if (!inners.every((inner) => inner && !inner.array && inner.enumType === enumType)) {
+                return undefined;
+            }
+            const operands = inners.map((inner) => inner!.operand);
+            return {
+                enumType: enumType!,
+                array: true,
+                operand: RawNode.create(
+                    ['ARRAY[', ']'],
+                    [RawNode.create(operands.map((_, i) => (i === 0 ? '' : ',')).concat(''), operands)],
+                ),
+            };
+        }
+
+        return undefined;
+    }
+
+    /**
+     * The values of an array constructor of values (see {@link getArrayConstructorElements});
      * `undefined` if the node is anything else, e.g. has elements that aren't values.
      */
     private getArrayConstructorValues(node: OperationNode): unknown[] | undefined {
+        const elements = this.getArrayConstructorElements(node);
+        return elements?.every((element) => ValueNode.is(element))
+            ? elements.map((element) => (element as ValueNode).value)
+            : undefined;
+    }
+
+    /**
+     * The elements of an array constructor as the (PostgreSQL) dialect builds them: `ARRAY[e]`
+     * (`buildArrayContains`) and `CAST(ARRAY[e1, e2, ...] AS type[])` (`buildArrayValue`); `undefined`
+     * if the node is anything else.
+     *
+     * PostgreSQL only: this matches the raw SQL fragments of `PostgresCrudDialect`, and has to be kept
+     * in sync with them. Other dialects have no array constructor, so it never matches for them.
+     */
+    private getArrayConstructorElements(node: OperationNode): OperationNode[] | undefined {
         const constructor = CastNode.is(node) ? node.expression : node;
         if (
             !RawNode.is(constructor) ||
@@ -492,20 +572,19 @@ export class QueryNameMapper extends OperationNodeTransformer {
         ) {
             return undefined;
         }
-        const values: unknown[] = [];
-        // a single value, or values joined by `sql.join`: a raw node interleaving them with `,` raw nodes
-        const collect = (element: OperationNode): boolean => {
-            if (ValueNode.is(element)) {
-                values.push(element.value);
-                return true;
+        const elements: OperationNode[] = [];
+        // a single element, or elements joined by `sql.join`: a raw node interleaving them with `,` raw nodes
+        const collect = (element: OperationNode) => {
+            const joined =
+                RawNode.is(element) && element.sqlFragments.every((fragment) => fragment === '' || fragment === ',');
+            if (joined) {
+                element.parameters.forEach(collect);
+            } else {
+                elements.push(element);
             }
-            return (
-                RawNode.is(element) &&
-                element.sqlFragments.every((fragment) => fragment === '' || fragment === ',') &&
-                element.parameters.every(collect)
-            );
         };
-        return collect(constructor.parameters[0]!) ? values : undefined;
+        collect(constructor.parameters[0]!);
+        return elements;
     }
 
     protected override transformFunction(node: FunctionNode, queryId?: QueryId) {
