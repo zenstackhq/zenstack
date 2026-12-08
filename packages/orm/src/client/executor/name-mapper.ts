@@ -489,7 +489,8 @@ export class QueryNameMapper extends OperationNodeTransformer {
      * - a subquery selecting such an expression, e.g. a field read through a relation or from a
      *   delegate base model: the subquery selecting the database values
      * - an array constructor of such (scalar) expressions of one enum, e.g. `ARRAY[name(x)]`: the
-     *   constructor of the database values, without its (text) array type
+     *   constructor of the database values, without its (text) array type. PostgreSQL only: no other
+     *   dialect builds array constructors (see {@link getArrayConstructorElements})
      *
      * Returns `undefined` for anything else.
      */
@@ -518,6 +519,8 @@ export class QueryNameMapper extends OperationNodeTransformer {
             return { ...inner, operand };
         }
 
+        // PostgreSQL only: `ARRAY[...]` is PostgreSQL syntax, matched and rebuilt here in the form its
+        // dialect emits. Other dialects never produce it, so this branch isn't reached for them.
         const elements = this.getArrayConstructorElements(node);
         if (elements && elements.length > 0) {
             const inners = elements.map((element) => this.unwrapEnumNames(element));
@@ -554,6 +557,9 @@ export class QueryNameMapper extends OperationNodeTransformer {
      * The elements of an array constructor as the (PostgreSQL) dialect builds them: `ARRAY[e]`
      * (`buildArrayContains`) and `CAST(ARRAY[e1, e2, ...] AS type[])` (`buildArrayValue`); `undefined`
      * if the node is anything else.
+     *
+     * PostgreSQL only: this matches the raw SQL fragments of `PostgresCrudDialect`, and has to be kept
+     * in sync with them. Other dialects have no array constructor, so it never matches for them.
      */
     private getArrayConstructorElements(node: OperationNode): OperationNode[] | undefined {
         const constructor = CastNode.is(node) ? node.expression : node;
