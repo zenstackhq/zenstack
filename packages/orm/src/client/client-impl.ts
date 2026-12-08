@@ -72,6 +72,16 @@ function isMutationHooksSuppressed(executor: QueryExecutor | undefined) {
     return executor instanceof ZenStackQueryExecutor && executor.mutationHooksSuppressed;
 }
 
+// built once: clients are derived often, e.g. for every transaction and hooked query
+const diagnosticsSchema = z.object({
+    slowQueryThresholdMs: z.number().nonnegative().optional(),
+    slowQueryMaxRecords: z.int().nonnegative().or(z.literal(Infinity)).optional(),
+});
+
+function holdsConnection(executor: QueryExecutor | undefined) {
+    return executor instanceof ZenStackQueryExecutor && executor.holdsConnection;
+}
+
 /**
  * Provides the connection of a transaction started by `$transaction` to the clients derived from its
  * transaction client. Once the transaction has ended it fails like Kysely's transaction executor, so a
@@ -183,8 +193,9 @@ export class ClientImpl {
                         baseClient.kyselyProps.dialect.createQueryCompiler(),
                         baseClient.kyselyProps.dialect.createAdapter(),
                         // a client derived from a derived client reaches the transaction's connection
-                        // through its base's executor
-                        baseClient.isTransaction
+                        // through its base's executor, as does one derived from the client given to
+                        // `onKyselyQuery` hooks, which runs on the connection held by the hooked query
+                        baseClient.isTransaction || holdsConnection(baseClient.kyselyProps.executor)
                             ? (baseClient.transactionConnection ?? baseClient.$qb.getExecutor())
                             : new DefaultConnectionProvider(baseClient.kyselyProps.driver),
                         [],
@@ -359,10 +370,6 @@ export class ClientImpl {
         }
 
         if (options.diagnostics) {
-            const diagnosticsSchema = z.object({
-                slowQueryThresholdMs: z.number().nonnegative().optional(),
-                slowQueryMaxRecords: z.int().nonnegative().or(z.literal(Infinity)).optional(),
-            });
             const parseResult = diagnosticsSchema.safeParse(options.diagnostics);
             if (!parseResult.success) {
                 throw createConfigError(`Invalid diagnostics configuration: ${formatError(parseResult.error)}`);

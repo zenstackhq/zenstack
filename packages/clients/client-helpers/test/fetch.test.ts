@@ -68,6 +68,14 @@ describe('Fetcher and serialization tests', () => {
     });
 
     describe('marshal and unmarshal', () => {
+        it('rejects args with a reserved top-level "meta" key', () => {
+            expect(() => marshal({ where: { id: 1 }, meta: { foo: 'bar' } })).toThrow(/reserved key/);
+            expect(() => makeUrl('/api', 'User', 'findMany', { meta: 1 })).toThrow(/reserved key/);
+            // nested "meta" keys are fine
+            expect(() => marshal({ data: { meta: 'x' } })).not.toThrow();
+            expect(() => makeUrl('/api', 'User', 'findMany', { where: { meta: 'x' } })).not.toThrow();
+        });
+
         it('marshals and unmarshals plain objects', () => {
             const input = { name: 'John', age: 30 };
             const marshaled = marshal(input);
