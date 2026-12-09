@@ -78,6 +78,9 @@ jobs:
                   echo "EOF" >> $GITHUB_OUTPUT
 
             - name: Create GitHub Release
+              id: release
+              # the packages are already published; if this fails the step below still creates the draft
+              continue-on-error: true
               uses: softprops/action-gh-release@v2
               env:
                   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -85,6 +88,23 @@ jobs:
                   tag_name: ${{ steps.version.outputs.tag }}
                   # tag the commit that was published, not the head of the default branch
                   target_commitish: ${{ github.sha }}
+                  name: ZenStack Release ${{ steps.version.outputs.tag }}
+                  body: |
+                      ## Changes in this release
+
+                      ${{ steps.changelog.outputs.changelog }}
+                  draft: true
+
+            # GitHub can refuse a release pinned to a commit that changes workflow files, as `GITHUB_TOKEN`
+            # can't have the "Workflows" permission. Fall back to the default target (the default branch):
+            # set the draft's target to `main` by hand before publishing it.
+            - name: Create GitHub Release (default target)
+              if: steps.release.outcome == 'failure'
+              uses: softprops/action-gh-release@v2
+              env:
+                  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+              with:
+                  tag_name: ${{ steps.version.outputs.tag }}
                   name: ZenStack Release ${{ steps.version.outputs.tag }}
                   body: |
                       ## Changes in this release
