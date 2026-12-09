@@ -123,35 +123,31 @@ export class ZenStackDriver implements Driver {
     }
 
     async commitTransaction(connection: DatabaseConnection): Promise<void> {
-        const txConnections = this.#state.txConnections;
-        try {
-            const result = await this.#state.driver.commitTransaction(connection);
-            const callbacks = txConnections.get(connection);
-            // delete from the map immediately to avoid accidental re-triggering
-            txConnections.delete(connection);
-            if (callbacks) {
-                for (const callback of callbacks) {
-                    try {
-                        await callback();
-                    } catch (err) {
-                        // errors in commit callbacks are logged but do not fail the commit
-                        console.error(`Error executing transaction commit callback: ${err}`);
-                    }
+        const callbacks = this.#state.txConnections.get(connection);
+        // Remove the connection from the map before sending the commit, not after it returns.
+        // Otherwise a query arriving while the commit is in flight would see the connection as still
+        // in the transaction, but would actually run after it. This also keeps the callbacks from
+        // being triggered twice.
+        this.#state.txConnections.delete(connection);
+        const result = await this.#state.driver.commitTransaction(connection);
+        if (callbacks) {
+            for (const callback of callbacks) {
+                try {
+                    await callback();
+                } catch (err) {
+                    // errors in commit callbacks are logged but do not fail the commit
+                    console.error(`Error executing transaction commit callback: ${err}`);
                 }
             }
-            return result;
-        } catch (err) {
-            txConnections.delete(connection);
-            throw err;
         }
+        return result;
     }
 
     async rollbackTransaction(connection: DatabaseConnection): Promise<void> {
-        try {
-            return await this.#state.driver.rollbackTransaction(connection);
-        } finally {
-            this.#state.txConnections.delete(connection);
-        }
+        // remove the connection from the map before sending the rollback, for the same reason as in
+        // `commitTransaction`
+        this.#state.txConnections.delete(connection);
+        return await this.#state.driver.rollbackTransaction(connection);
     }
 
     async destroy(): Promise<void> {
@@ -174,6 +170,14 @@ export class ZenStackDriver implements Driver {
 
     isTransactionConnection(connection: DatabaseConnection): boolean {
         return this.#state.txConnections.has(connection);
+    }
+
+    /**
+     * Returns an object identifying the transaction running on the connection, or `undefined` if there
+     * is none. A later transaction on the same connection gets a different one.
+     */
+    getTransactionToken(connection: DatabaseConnection): object | undefined {
+        return this.#state.txConnections.get(connection);
     }
 
     registerTransactionCommitCallback(connection: DatabaseConnection, callback: () => Promise<unknown>): void {

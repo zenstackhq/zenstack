@@ -1,6 +1,12 @@
 import { invariant, lowerCaseFirst } from '@zenstackhq/common-helpers';
 import type { ProcedureDef, SchemaDef } from '@zenstackhq/schema';
-import type { QueryExecutor } from 'kysely';
+import type {
+    AbortableOperationOptions,
+    ConnectionProvider,
+    DatabaseConnection,
+    QueryExecutor,
+    TransactionBuilder,
+} from 'kysely';
 import {
     CompiledQuery,
     DefaultConnectionProvider,
@@ -62,6 +68,73 @@ function getExecutorNameMapper(executor: QueryExecutor | undefined) {
     return executor instanceof ZenStackQueryExecutor ? executor.getNameMapper() : undefined;
 }
 
+function isMutationHooksSuppressed(executor: QueryExecutor | undefined) {
+    return executor instanceof ZenStackQueryExecutor && executor.mutationHooksSuppressed;
+}
+
+// built once: clients are derived often, e.g. for every transaction and hooked query
+const diagnosticsSchema = z.object({
+    slowQueryThresholdMs: z.number().nonnegative().optional(),
+    slowQueryMaxRecords: z.int().nonnegative().or(z.literal(Infinity)).optional(),
+});
+
+function holdsConnection(executor: QueryExecutor | undefined) {
+    return executor instanceof ZenStackQueryExecutor && executor.holdsConnection;
+}
+
+/**
+ * Provides the connection of a transaction started by `$transaction` to the clients derived from its
+ * transaction client. Once the transaction has ended it fails like Kysely's transaction executor, so a
+ * derived client kept past the transaction can't run on a connection that went back to the pool.
+ */
+class TransactionConnectionProvider implements ConnectionProvider {
+    private transactionExecutor: QueryExecutor | undefined;
+    private endedAs: 'committed' | 'rolled back' | undefined;
+
+    async run<DB, T>(txBuilder: TransactionBuilder<DB>, callback: (tx: Transaction<DB>) => Promise<T>): Promise<T> {
+        try {
+            return await txBuilder.execute(async (tx) => {
+                this.transactionExecutor = tx.getExecutor();
+                // ended as soon as the callback settles: Kysely commits or rolls back and then
+                // releases the connection before `execute` settles
+                try {
+                    const result = await callback(tx);
+                    this.endedAs = 'committed';
+                    return result;
+                } catch (err) {
+                    this.endedAs = 'rolled back';
+                    throw err;
+                }
+            });
+        } catch (err) {
+            // Kysely rolls back when the commit fails
+            this.endedAs = 'rolled back';
+            throw err;
+        }
+    }
+
+    async provideConnection<T>(
+        consumer: (connection: DatabaseConnection) => Promise<T>,
+        options?: AbortableOperationOptions,
+    ): Promise<T> {
+        this.assertNotEnded();
+        invariant(this.transactionExecutor, 'transaction has not started');
+        return this.transactionExecutor.provideConnection((connection) => {
+            // check again once the connection is ours: a request queued behind a running query can
+            // start after the transaction ended, and Kysely commits or rolls back without waiting for
+            // the queue
+            this.assertNotEnded();
+            return consumer(connection);
+        }, options);
+    }
+
+    private assertNotEnded() {
+        if (this.endedAs) {
+            throw new Error(`Transaction is already ${this.endedAs}`);
+        }
+    }
+}
+
 /**
  * ZenStack ORM client.
  */
@@ -80,6 +153,7 @@ export class ClientImpl {
     public readonly $schema: SchemaDef;
     readonly kyselyProps: KyselyProps;
     private auth: AuthType<SchemaDef> | undefined;
+    private transactionConnection: TransactionConnectionProvider | undefined;
     inputValidator: InputValidator<SchemaDef>;
     readonly slowQueries: QueryInfo[] = [];
 
@@ -103,6 +177,10 @@ export class ClientImpl {
 
         this.validateOptions(baseClient, options);
 
+        // the query executor this constructor builds, when none is passed in; it's bound to the
+        // client proxy once that exists
+        let ownExecutor: ZenStackQueryExecutor | undefined;
+
         // here we use kysely's props constructor so we can pass a custom query executor
         if (baseClient) {
             // A derived client shares the base client's connections. If its `log` option differs, it gets a
@@ -118,14 +196,21 @@ export class ClientImpl {
                 driver,
                 executor:
                     executor ??
-                    new ZenStackQueryExecutor(
+                    (ownExecutor = new ZenStackQueryExecutor(
                         this,
                         driver as ZenStackDriver,
                         baseClient.kyselyProps.dialect.createQueryCompiler(),
                         baseClient.kyselyProps.dialect.createAdapter(),
-                        new DefaultConnectionProvider(driver),
+                        // a client derived from a derived client reaches the transaction's connection
+                        // through its base's executor, as does one derived from the client given to
+                        // `onKyselyQuery` hooks, which runs on the connection held by the hooked query
+                        baseClient.isTransaction || holdsConnection(baseClient.kyselyProps.executor)
+                            ? (baseClient.transactionConnection ?? baseClient.$qb.getExecutor())
+                            : new DefaultConnectionProvider(driver),
                         [],
-                        false,
+                        // a client derived from the client given to entity mutation hooks must not
+                        // trigger those hooks again, or a hook writing through it recurses
+                        isMutationHooksSuppressed(baseClient.kyselyProps.executor),
                         // A name mapper is derived purely from `$schema` and `$options`, so it can be
                         // reused when neither changed - which is the case for derived clients like the
                         // one `$transaction` creates. Rebuilding it is O(models x fields). See #2773.
@@ -134,7 +219,7 @@ export class ClientImpl {
                         baseClient.$schema === schema && baseClient.$options === options
                             ? getExecutorNameMapper(baseClient.kyselyProps.executor)
                             : undefined,
-                    ),
+                    )),
             };
             this.kyselyRaw = logChanged
                 ? new Kysely({
@@ -166,7 +251,9 @@ export class ClientImpl {
                 },
                 dialect: options.dialect,
                 driver,
-                executor: executor ?? new ZenStackQueryExecutor(this, driver, compiler, adapter, connectionProvider),
+                executor:
+                    executor ??
+                    (ownExecutor = new ZenStackQueryExecutor(this, driver, compiler, adapter, connectionProvider)),
             };
 
             // raw kysely instance with default executor
@@ -177,9 +264,10 @@ export class ClientImpl {
         }
 
         if (baseClient?.isTransaction && !executor) {
-            // if we're creating a derived client from a transaction client and not replacing
-            // the executor, reuse the current kysely instance to retain the transaction context
-            this.kysely = baseClient.$qb;
+            // A client derived from a transaction client runs on the transaction's connection, but
+            // with its own executor: the executor resolves Kysely-level and entity mutation hooks
+            // and `$auth` from the client it is bound to.
+            this.kysely = new Transaction(this.kyselyProps);
         } else {
             this.kysely = new Kysely(this.kyselyProps);
         }
@@ -188,7 +276,12 @@ export class ClientImpl {
             baseClient?.inputValidator ??
             new InputValidator(this as any, { enabled: this.$options.validateInput !== false });
 
-        return createClientProxy(this);
+        const proxy = createClientProxy(this);
+        // The executor built above was bound to the raw client, which lacks model accessors and
+        // plugin-provided members; hand the proxy to it so its hooks get the full client. A
+        // passed-in executor is bound by whoever created it.
+        ownExecutor?.bindClient(proxy);
+        return proxy;
     }
 
     /**
@@ -296,10 +389,6 @@ export class ClientImpl {
         }
 
         if (options.diagnostics) {
-            const diagnosticsSchema = z.object({
-                slowQueryThresholdMs: z.number().nonnegative().optional(),
-                slowQueryMaxRecords: z.int().nonnegative().or(z.literal(Infinity)).optional(),
-            });
             const parseResult = diagnosticsSchema.safeParse(options.diagnostics);
             if (!parseResult.success) {
                 throw createConfigError(`Invalid diagnostics configuration: ${formatError(parseResult.error)}`);
@@ -409,9 +498,11 @@ export class ClientImpl {
             if (options?.isolationLevel) {
                 txBuilder = txBuilder.setIsolationLevel(options.isolationLevel);
             }
-            return txBuilder.execute((tx) => {
+            const transactionConnection = new TransactionConnectionProvider();
+            return transactionConnection.run(txBuilder, (tx) => {
                 const txClient = new ClientImpl(this.schema, this.$options, this);
                 txClient.kysely = tx;
+                txClient.transactionConnection = transactionConnection;
                 return callback(txClient.$contract);
             });
         }

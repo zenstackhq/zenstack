@@ -1,6 +1,14 @@
 import { enumerate, invariant, isPlainObject, lowerCaseFirst } from '@zenstackhq/common-helpers';
 import type { BuiltinType, DataSourceProviderType, FieldDef, GetModels, ModelDef, SchemaDef } from '@zenstackhq/schema';
-import type { AliasableExpression, Expression, ExpressionBuilder, ExpressionWrapper, SqlBool, ValueNode } from 'kysely';
+import type {
+    AliasableExpression,
+    Expression,
+    ExpressionBuilder,
+    ExpressionWrapper,
+    OperationNode,
+    SqlBool,
+    ValueNode,
+} from 'kysely';
 import { expressionBuilder, sql, type SelectQueryBuilder } from 'kysely';
 import { match, P } from 'ts-pattern';
 import { AnyNullClass, DbNullClass, JsonNullClass } from '../../../common-types';
@@ -24,6 +32,7 @@ import {
     ensureArray,
     flattenCompoundUniqueFilters,
     getDelegateDescendantModels,
+    getEnumValueMappings,
     getManyToManyRelation,
     getModelFields,
     getRelationForeignKeyFieldPairs,
@@ -36,6 +45,7 @@ import {
     requireModel,
     requireTypeDef,
     tmpAlias,
+    wrapEnumConversion,
 } from '../../query-utils';
 
 /**
@@ -1797,6 +1807,32 @@ export abstract class BaseCrudDialect<Schema extends SchemaDef> {
      */
     protected buildExistsExpression(innerQuery: SelectQueryBuilder<any, any, any>): Expression<SqlBool> {
         return this.eb.exists(innerQuery);
+    }
+
+    /**
+     * Whether enum columns compare with text. Otherwise (e.g. native enum types that don't) comparing
+     * enum values as text needs a conversion even when the stored values are the member names.
+     */
+    protected get enumsComparableWithText() {
+        return true;
+    }
+
+    /**
+     * Converts an expression yielding enum values in database representation (e.g. an enum column) to
+     * the corresponding member names, as text. The name mapper resolves the conversion when the query is
+     * executed, and turns comparisons with values (or another such expression of the same enum) back
+     * into comparisons of database values, so they stay index-friendly.
+     *
+     * No conversion is needed when the stored values already are the member names as text: the enum has
+     * no `@map`-ed members, and the database compares enum columns with text. Conversions are only made
+     * otherwise, and a name mapper must be in use to resolve them (see `ZenStackQueryExecutor`).
+     */
+    buildEnumName(enumType: string, operand: OperationNode, array = false): OperationNode {
+        const hasMappedValues = Object.keys(getEnumValueMappings(this.schema, enumType).toDbValue).length > 0;
+        if (!hasMappedValues && this.enumsComparableWithText) {
+            return operand;
+        }
+        return wrapEnumConversion(enumType, operand, array);
     }
 
     // #region abstract methods
