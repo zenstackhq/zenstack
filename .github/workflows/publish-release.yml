@@ -83,6 +83,8 @@ jobs:
                   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
               with:
                   tag_name: ${{ steps.version.outputs.tag }}
+                  # tag the commit that was published, not the head of the default branch
+                  target_commitish: ${{ github.sha }}
                   name: ZenStack Release ${{ steps.version.outputs.tag }}
                   body: |
                       ## Changes in this release
