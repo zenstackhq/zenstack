@@ -1,9 +1,13 @@
-import { type MigrationEngine, type SchemaChange } from '@zenstackhq/migration';
+import { describeChange, type MigrationEngine, type SchemaChange } from '@zenstackhq/migration';
 import colors from 'colors';
 import { CliError } from '../cli-error';
 import { logInfo, logSuccess, logWarning } from '../utils/log';
 import { prepareEngine } from './migration-support';
-import { createInteractiveDataLossConfirmer, createInteractiveRenameResolver } from './rename-prompt';
+import {
+    confirmInteractively,
+    createInteractiveDataLossConfirmer,
+    createInteractiveRenameResolver,
+} from './rename-prompt';
 import { run as runSeed } from './seed';
 
 type CommonOptions = {
@@ -108,6 +112,11 @@ async function runDev(options: DevOptions) {
 
     const { engine } = await prepareEngine({ ...options, resolver, confirmDataLoss });
 
+    // --create-only applies nothing and stays off the database
+    if (!options.createOnly) {
+        await checkDrift(engine);
+    }
+
     // diff the compiled schema into a new migration
     const result = await engine.generate(options.name ?? 'migration');
 
@@ -137,6 +146,33 @@ async function runDev(options: DevOptions) {
 
     reportDeploy(await engine.deploy());
     await maybeSeed(options);
+}
+
+/**
+ * Warns when the database no longer matches what its applied migrations describe (a manual
+ * change, a `db push`, an unbaselined database), and offers a reset in an interactive session.
+ * Declining — or a non-interactive session — continues with a warning: DDL hand-written into
+ * a migration also shows up here, so drift alone doesn't block.
+ */
+async function checkDrift(engine: MigrationEngine) {
+    const drift = await engine.detectDrift();
+    if (drift.changes.length === 0) {
+        return;
+    }
+    const against = drift.comparedTo ? `migration "${drift.comparedTo}"` : 'an empty migration history';
+    logWarning(`\n⚠️  Drift detected: the database does not match ${against}. To bring it back in line:`);
+    for (const change of drift.changes) {
+        logWarning(`  - ${describeChange(change)}`);
+    }
+    const reset = await confirmInteractively('Reset the database to the migration history? All data will be lost.');
+    if (reset) {
+        reportDeploy(await engine.reset());
+    } else {
+        logWarning(
+            'Continuing without a reset. If the drift is unintended, run "migrate reset", or ' +
+                '"migrate baseline" to adopt a database that was never migrated with the native engine.\n',
+        );
+    }
 }
 
 function printDataLossWarnings(warnings: string[]) {

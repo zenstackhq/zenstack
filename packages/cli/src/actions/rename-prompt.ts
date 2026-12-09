@@ -55,6 +55,24 @@ export function createInteractiveDataLossConfirmer(): ConfirmDataLossCallback | 
     };
 }
 
+/**
+ * Asks a yes/no question (default no). Returns `undefined` without asking in a
+ * non-interactive environment, so the caller can pick a safe default.
+ */
+export async function confirmInteractively(question: string): Promise<boolean | undefined> {
+    if (!process.stdin.isTTY || !process.stdout.isTTY) {
+        return undefined;
+    }
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    return new Promise<boolean>((resolve) => {
+        rl.question(`${colors.bold(question)} (y/N) `, (answer) => {
+            rl.close();
+            const text = answer.trim().toLowerCase();
+            resolve(text === 'y' || text === 'yes');
+        });
+    }).finally(() => rl.close());
+}
+
 async function resolve(
     kind: 'table' | 'column' | 'enum',
     table: string | undefined,

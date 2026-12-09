@@ -78,6 +78,24 @@ describe('CLI migrate/db push with --native (native engine)', () => {
         expect(() => runCli('migrate deploy --native', workDir)).not.toThrow();
     });
 
+    it('migrate dev --native warns about drift and continues when non-interactive', async () => {
+        const { workDir } = await createProject(model, { provider: 'sqlite' });
+        runCli('migrate dev --native --name init', workDir);
+
+        // a change made behind the migrations' back
+        const db = new Database(path.join(workDir, 'zenstack/test.db'));
+        try {
+            db.exec('CREATE TABLE "Stray" ("id" INTEGER PRIMARY KEY)');
+        } finally {
+            db.close();
+        }
+
+        const output = runCli('migrate dev --native --name again 2>&1', workDir);
+        expect(output).toContain('Drift detected');
+        expect(output).toContain('drop table "Stray"');
+        expect(output).toContain('No schema changes detected');
+    });
+
     it('migrate resolve --native requires one of --applied / --rolled-back', async () => {
         const { workDir } = await createProject(model, { provider: 'sqlite' });
         expect(() => runCli('migrate resolve --native', workDir)).toThrow();

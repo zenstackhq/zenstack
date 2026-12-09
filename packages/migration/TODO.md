@@ -125,7 +125,14 @@ We rely on Kysely's migrator (name-only tracking). Missing vs Prisma's `_prisma_
       reports it as `failed`. On PostgreSQL the run rolled back, so a retry is safe and nothing is
       recorded. (Also fixed: the default jiti importer cached modules, so a long-lived process
       re-ran a stale `migration.ts` after it was edited.)
-- [ ] Drift detection in `migrate dev` (DB no longer matches recorded history → warn / offer reset)
+- [x] Drift detection in `migrate dev` — `MigrationEngine.detectDrift()` compares the live
+      database with the snapshot of the latest applied migration (an empty schema when none is
+      applied — e.g. a database that was never baselined), reusing push's live comparison, and
+      returns the changes that would restore it (`describeChange` renders them). `migrate dev`
+      prints them and offers `migrate reset` interactively; declining, or a non-interactive
+      session, continues with a warning — DDL hand-written into a `migration.ts` that the
+      snapshot doesn't model also shows up as drift, so it doesn't block. Skipped with
+      `--create-only` (stays off the database) and while a migration failure is unresolved.
 - [ ] Shadow-database validation (optional — verify the full history replays cleanly from scratch;
       not needed for diffing since snapshots are our recorded state)
 - [ ] `migration_lock.toml` equivalent (provider guard — refuse if the provider changed)

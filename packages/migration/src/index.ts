@@ -2,6 +2,7 @@ export * from './applier';
 export * from './codegen';
 export * from './conventions';
 export * from './data-loss';
+export * from './describe';
 export * from './diff';
 export * from './engine';
 export * from './error';

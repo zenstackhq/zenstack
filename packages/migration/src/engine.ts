@@ -164,6 +164,21 @@ export interface MigrationStatus {
     failed?: { at: string; error: string };
 }
 
+/** Result of {@link MigrationEngine.detectDrift}. */
+export interface DriftReport {
+    /**
+     * The applied migration whose snapshot the database was compared against, or undefined
+     * when no migration is applied (the database is then expected to be empty).
+     */
+    comparedTo?: string;
+
+    /**
+     * The changes that would bring the database back in line with the migration history —
+     * empty when there's no drift. Describe them with {@link describeChange}.
+     */
+    changes: SchemaChange[];
+}
+
 /** A recorded migration failure (see {@link MIGRATION_FAILURE_TABLE}). */
 interface FailureRow {
     name: string;
@@ -325,6 +340,49 @@ export class MigrationEngine {
         } finally {
             await db.destroy();
         }
+    }
+
+    /**
+     * Detects drift: compares the live database with the schema its applied migrations
+     * describe (the snapshot of the latest applied one) — e.g. after a manual change, a
+     * `db push`, or a database that was never baselined. Uses the same live comparison as
+     * {@link push}, so DDL hand-written into a `migration.ts` that the snapshot doesn't know
+     * about (a custom index, say) also counts as drift.
+     *
+     * Returns no changes while a migration failure is unresolved (the database is known to be
+     * inconsistent; `deploy` reports that).
+     */
+    async detectDrift(): Promise<DriftReport> {
+        const db = await createKysely(this.provider, this.options.connectionUrl);
+        let applied: string[];
+        try {
+            if ((await this.readFailures(db)).length > 0) {
+                return { changes: [] };
+            }
+            const tracked = (await db.introspection.getTables()).some((t) => t.name === MIGRATION_TABLE);
+            applied = tracked
+                ? ((await db.selectFrom(MIGRATION_TABLE).select('name').execute()) as Array<{ name: string }>).map(
+                      (r) => r.name,
+                  )
+                : [];
+        } finally {
+            await db.destroy();
+        }
+
+        // the latest applied migration that has a snapshot on disk
+        const comparedTo = applied
+            .sort()
+            .reverse()
+            .find((name) => fs.existsSync(path.join(this.options.migrationsDir, name, 'snapshot.json')));
+        const expected = comparedTo
+            ? parseSnapshot(
+                  fs.readFileSync(path.join(this.options.migrationsDir, comparedTo, 'snapshot.json'), 'utf-8'),
+              )
+            : emptySnapshot(this.provider);
+
+        const current = await introspectCurrentState(this.options.connectionUrl, this.provider);
+        const { changes } = diffForPush(current, expected, true);
+        return { comparedTo, changes: changes.filter((c) => c.kind !== 'unsupported') };
     }
 
     /** Returns the status of each migration (applied / pending / applied-but-unverified). */
