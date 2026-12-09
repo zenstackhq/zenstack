@@ -129,6 +129,45 @@ describe(`failed migrations (${provider})`, () => {
         }
     });
 
+    // the failure check and recording happen around Kysely's own lock, so the engine holds a
+    // deploy-wide lock: a concurrent deploy must see the recorded failure, not retry it
+    it.runIf(partial)('serializes concurrent deploys around a failure', async () => {
+        const db = await createTestDb(provider);
+        try {
+            const { name } = await setUpFailingMigration(db);
+            const v2 = await compile(`model User { ${ID} }  model Post { ${ID} }`, provider);
+            const results = await Promise.all([makeEngine(db, v2).deploy(), makeEngine(db, v2).deploy()]);
+
+            const failedRun = results.find((r) => r.failed === name);
+            const refusedRun = results.find(
+                (r) => (r.error as MigrationError | undefined)?.reason === MigrationErrorReason.MIGRATION_FAILED,
+            );
+            expect(failedRun).toBeDefined();
+            expect(refusedRun).toBeDefined();
+            expect(failedRun).not.toBe(refusedRun);
+        } finally {
+            await db.cleanup();
+        }
+    });
+
+    it('lets concurrent deploys apply a history once', async () => {
+        const db = await createTestDb(provider);
+        try {
+            const v1 = await compile(`model User { ${ID} }`, provider);
+            const v2 = await compile(`model User { ${ID} }  model Post { ${ID} }`, provider);
+            await makeEngine(db, v1, 0).generate('init');
+            await makeEngine(db, v2, 1).generate('add_post');
+
+            const results = await Promise.all([1, 2, 3].map(() => makeEngine(db, v2).deploy()));
+            expect(results.map((r) => r.error)).toEqual([undefined, undefined, undefined]);
+            // every migration ran exactly once across the runs
+            expect(results.flatMap((r) => r.results ?? []).map((r) => r.status)).toEqual(['Success', 'Success']);
+            expect((await makeEngine(db, v2).status()).every((m) => m.applied && !m.unverified)).toBe(true);
+        } finally {
+            await db.cleanup();
+        }
+    });
+
     it('refuses to roll back a migration that did not fail', async () => {
         const db = await createTestDb(provider);
         try {

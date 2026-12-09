@@ -32,11 +32,7 @@ export async function createDialect(provider: DataSourceProviderType, url: strin
                     'Package "better-sqlite3" is required for SQLite support. Install it with: npm install better-sqlite3',
                 );
             }
-            let resolved = url.trim();
-            if (resolved.startsWith('file:')) {
-                resolved = path.resolve(resolved.substring('file:'.length));
-            }
-            return new SqliteDialect({ database: new (SQLite as any)(resolved) });
+            return new SqliteDialect({ database: new (SQLite as any)(sqliteDatabasePath(url)) });
         }
         case 'postgresql': {
             let Pool: typeof import('pg').Pool;
@@ -68,4 +64,13 @@ export async function createDialect(provider: DataSourceProviderType, url: strin
                 `Unsupported database provider: ${provider}`,
             );
     }
+}
+
+/**
+ * The database file a SQLite connection URL points at (`file:` paths resolved against the
+ * current working directory), or the URL itself for anything else (e.g. `:memory:`).
+ */
+export function sqliteDatabasePath(url: string): string {
+    const trimmed = url.trim();
+    return trimmed.startsWith('file:') ? path.resolve(trimmed.substring('file:'.length)) : trimmed;
 }

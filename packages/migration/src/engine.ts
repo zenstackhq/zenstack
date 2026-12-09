@@ -10,7 +10,7 @@ import { MIGRATION_FAILURE_TABLE, MIGRATION_LOCK_TABLE, MIGRATION_TABLE } from '
 import { dataLossWarnings, filterDataLossRisks, type ConfirmDataLossCallback } from './data-loss';
 import { diffSnapshots, type SchemaChange } from './diff';
 import { MigrationError, MigrationErrorReason } from './error';
-import { createKysely } from './kysely-factory';
+import { createKysely, sqliteDatabasePath } from './kysely-factory';
 import { ZenStackMigrationProvider, type ModuleImporter } from './provider';
 import { providerTraits } from './provider-traits';
 import { diffForPush, introspectCurrentState } from './push';
@@ -305,6 +305,7 @@ export class MigrationEngine {
             return { error: mismatch, unverified: [] };
         }
         const db = await createKysely(this.provider, this.options.connectionUrl);
+        const unlock = await acquireDeployLock(db, this.provider, this.options.connectionUrl);
         try {
             await this.ensureMigrationTable(db);
             // a migration that failed part-way earlier may have left the database half-migrated;
@@ -343,6 +344,7 @@ export class MigrationEngine {
             }
             return { ...result, unverified, failed };
         } finally {
+            await unlock();
             await db.destroy();
         }
     }
@@ -425,6 +427,7 @@ export class MigrationEngine {
             return { error: mismatch, unverified: [] };
         }
         const db = await createKysely(this.provider, this.options.connectionUrl);
+        const unlock = await acquireDeployLock(db, this.provider, this.options.connectionUrl);
         try {
             await this.dropAllTables(db);
             // recreate the tracking table before the migrator does (it wouldn't add the checksum column)
@@ -436,6 +439,7 @@ export class MigrationEngine {
             // the history was rebuilt from scratch, so nothing predates its checksum
             return { ...result, unverified: [], failed };
         } finally {
+            await unlock();
             await db.destroy();
         }
     }
@@ -469,6 +473,7 @@ export class MigrationEngine {
      */
     async resolveApplied(name: string): Promise<void> {
         const db = await createKysely(this.provider, this.options.connectionUrl);
+        const unlock = await acquireDeployLock(db, this.provider, this.options.connectionUrl);
         try {
             await this.ensureMigrationTable(db);
             // completing a failed migration by hand resolves its failure
@@ -487,6 +492,7 @@ export class MigrationEngine {
                 .values({ name, timestamp, checksum: this.migrationChecksum(name) })
                 .execute();
         } finally {
+            await unlock();
             await db.destroy();
         }
     }
@@ -498,6 +504,7 @@ export class MigrationEngine {
      */
     async resolveRolledBack(name: string): Promise<void> {
         const db = await createKysely(this.provider, this.options.connectionUrl);
+        const unlock = await acquireDeployLock(db, this.provider, this.options.connectionUrl);
         try {
             await this.ensureMigrationTable(db);
             const failure = (await this.readFailures(db)).find((f) => f.name === name);
@@ -509,6 +516,7 @@ export class MigrationEngine {
             }
             await this.clearFailure(db, name);
         } finally {
+            await unlock();
             await db.destroy();
         }
     }
@@ -740,6 +748,126 @@ export class MigrationEngine {
         );
     }
 }
+
+/**
+ * Serializes deploys (and resolves) across processes for their whole duration — Kysely's
+ * migrator locks only its own run, leaving the bookkeeping around it (failure check,
+ * checksum verification and recording) open to a concurrent deploy, which could e.g. retry a
+ * migration another deploy just recorded as failed. Held on a dedicated connection:
+ * a session-level advisory lock on PostgreSQL, a named `GET_LOCK` on MySQL (keys distinct
+ * from Kysely's own). SQLite has no lock primitive spanning connections (Kysely's adapter
+ * takes none), so a lock file next to the database stands in. Resolves to the release
+ * function.
+ */
+async function acquireDeployLock(
+    db: Kysely<any>,
+    provider: DataSourceProviderType,
+    url: string,
+): Promise<() => Promise<void>> {
+    let lock: (conn: Kysely<any>) => Promise<void>;
+    let unlock: (conn: Kysely<any>) => Promise<void>;
+    if (provider === 'postgresql') {
+        lock = async (conn) => void (await sql`SELECT pg_advisory_lock(${sql.lit(DEPLOY_LOCK_KEY)})`.execute(conn));
+        unlock = async (conn) => void (await sql`SELECT pg_advisory_unlock(${sql.lit(DEPLOY_LOCK_KEY)})`.execute(conn));
+    } else if (provider === 'mysql') {
+        lock = async (conn) => {
+            const { rows } = await sql<{
+                acquired: number | null;
+            }>`SELECT GET_LOCK(${DEPLOY_LOCK_NAME}, ${DEPLOY_LOCK_TIMEOUT_SECONDS}) AS acquired`.execute(conn);
+            if (Number(rows[0]?.acquired) !== 1) {
+                throw new MigrationError(
+                    MigrationErrorReason.INVALID_STATE,
+                    `Timed out waiting for another migration run to finish (lock "${DEPLOY_LOCK_NAME}").`,
+                );
+            }
+        };
+        unlock = async (conn) => void (await sql`SELECT RELEASE_LOCK(${DEPLOY_LOCK_NAME})`.execute(conn));
+    } else {
+        const file = sqliteDatabasePath(url);
+        return file === ':memory:' || file === '' ? async () => {} : acquireFileLock(`${file}.zenstack-migrate.lock`);
+    }
+
+    // hold a dedicated connection until released
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let signal!: (error?: unknown) => void;
+    const acquired = new Promise<void>((resolve, reject) => (signal = (e) => (e ? reject(e) : resolve())));
+    const holder = db.connection().execute(async (conn) => {
+        try {
+            await lock(conn);
+        } catch (e) {
+            signal(e);
+            return;
+        }
+        signal();
+        await released;
+        await unlock(conn);
+    });
+    holder.catch((e) => signal(e));
+    await acquired;
+    return async () => {
+        release();
+        await holder;
+    };
+}
+
+/**
+ * An exclusive lock file (atomic create), holding the owner's pid. A lock left behind by a
+ * process that no longer runs is taken over; otherwise waits, up to the lock timeout.
+ */
+async function acquireFileLock(lockPath: string): Promise<() => Promise<void>> {
+    const deadline = Date.now() + DEPLOY_LOCK_TIMEOUT_SECONDS * 1000;
+    for (;;) {
+        try {
+            fs.writeFileSync(lockPath, String(process.pid), { flag: 'wx' });
+            return async () => fs.rmSync(lockPath, { force: true });
+        } catch (e) {
+            if ((e as NodeJS.ErrnoException).code !== 'EEXIST') {
+                throw e;
+            }
+        }
+        if (!isProcessAlive(Number(readOrEmpty(lockPath)))) {
+            fs.rmSync(lockPath, { force: true }); // stale: its owner is gone
+            continue;
+        }
+        if (Date.now() > deadline) {
+            throw new MigrationError(
+                MigrationErrorReason.INVALID_STATE,
+                `Timed out waiting for another migration run to finish (lock file "${lockPath}").`,
+            );
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+}
+
+function readOrEmpty(file: string): string {
+    try {
+        return fs.readFileSync(file, 'utf-8');
+    } catch {
+        return '';
+    }
+}
+
+function isProcessAlive(pid: number): boolean {
+    if (!Number.isInteger(pid) || pid <= 0) {
+        // unreadable or half-written — its owner may still be writing it, so assume alive
+        return true;
+    }
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch (e) {
+        return (e as NodeJS.ErrnoException).code === 'EPERM';
+    }
+}
+
+/** PostgreSQL advisory-lock key for {@link acquireDeployLock} (Kysely's migrator uses its own). */
+const DEPLOY_LOCK_KEY = BigInt('7212417163095212133');
+
+/** MySQL named-lock name for {@link acquireDeployLock}. */
+const DEPLOY_LOCK_NAME = 'zenstack_migration_deploy';
+
+const DEPLOY_LOCK_TIMEOUT_SECONDS = 60 * 60;
 
 // shared across engines — jiti keeps a transpilation cache worth reusing
 let jiti: ReturnType<typeof createJiti> | undefined;

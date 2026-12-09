@@ -138,7 +138,15 @@ We rely on Kysely's migrator (name-only tracking). Missing vs Prisma's `_prisma_
 - [x] `migration_lock.toml` equivalent (provider guard) — no extra file needed: every
       `snapshot.json` records its provider, so `generate`, `deploy`, `reset` and `detectDrift`
       refuse (`PROVIDER_MISMATCH`) when the latest snapshot's provider differs from the schema's
-- [ ] Stronger locking on pg (advisory lock vs the current `zenstack_migration_lock` table lock)
+- [x] Stronger locking — Kysely's migrator already takes a pg advisory lock
+      (`pg_advisory_xact_lock`) and a MySQL `GET_LOCK`, but only around its own run, leaving the
+      engine's bookkeeping (failure check, checksum verification/recording) open to a concurrent
+      deploy — e.g. one retrying a migration another had just recorded as failed. `deploy`,
+      `reset` and `resolve` now hold an engine-level lock for their whole duration, on a
+      dedicated connection: a session advisory lock on pg, a named `GET_LOCK` on MySQL. SQLite
+      has no cross-connection lock (Kysely's adapter takes none, and concurrent deploys broke on
+      the tracking-table setup), so an exclusive `<db>.zenstack-migrate.lock` file stands in,
+      taken over when its owning pid is gone.
 
 ## 3. Data-safety UX
 
