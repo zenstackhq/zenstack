@@ -1,4 +1,10 @@
-import { describeChange, type MigrationEngine, type SchemaChange } from '@zenstackhq/migration';
+import {
+    describeChange,
+    renderSql,
+    type DiffSource,
+    type MigrationEngine,
+    type SchemaChange,
+} from '@zenstackhq/migration';
 import colors from 'colors';
 import { CliError } from '../cli-error';
 import { logInfo, logSuccess, logWarning } from '../utils/log';
@@ -31,6 +37,15 @@ type ResolveOptions = CommonOptions & {
     rolledBack?: string;
 };
 
+type DiffOptions = CommonOptions & {
+    from?: string;
+    to?: string;
+    script?: boolean;
+    exitCode?: boolean;
+};
+
+const DIFF_SOURCES: DiffSource[] = ['empty', 'schema', 'migrations', 'database'];
+
 type DeployResult = Awaited<ReturnType<MigrationEngine['deploy']>>;
 
 /**
@@ -56,6 +71,9 @@ export async function run(command: string, options: CommonOptions) {
         case 'resolve':
             await runResolve(options as ResolveOptions);
             break;
+        case 'diff':
+            await runDiff(options as DiffOptions);
+            break;
     }
 }
 
@@ -72,6 +90,41 @@ async function runBaseline(options: DevOptions) {
     } else {
         logInfo('Nothing to baseline — the schema has no models.');
     }
+}
+
+/**
+ * Prints the difference between two schema states — a summary, or with `--script` the SQL a
+ * migration would run. With `--exit-code`, exits with 2 when they differ (for CI checks).
+ */
+async function runDiff(options: DiffOptions) {
+    const from = parseDiffSource(options.from ?? 'migrations', '--from');
+    const to = parseDiffSource(options.to ?? 'schema', '--to');
+    if (to === 'database') {
+        throw new CliError('`--to database` is not supported: the database can only be the `--from` side.');
+    }
+    const { engine, provider } = await prepareEngine(options);
+    const { changes, snapshot } = await engine.diff(from, to);
+
+    if (options.script) {
+        const statements = await renderSql(changes, snapshot, provider);
+        console.log(statements.length > 0 ? statements.join('\n\n') : '-- This is an empty migration.');
+    } else if (changes.length === 0) {
+        console.log('No difference detected.');
+    } else {
+        for (const change of changes) {
+            console.log(`- ${describeChange(change)}`);
+        }
+    }
+    if (options.exitCode && changes.length > 0) {
+        process.exitCode = 2;
+    }
+}
+
+function parseDiffSource(value: string, flag: string): DiffSource {
+    if (!DIFF_SOURCES.includes(value as DiffSource)) {
+        throw new CliError(`Invalid ${flag} "${value}": expected one of ${DIFF_SOURCES.join(', ')}.`);
+    }
+    return value as DiffSource;
 }
 
 async function runResolve(options: ResolveOptions) {

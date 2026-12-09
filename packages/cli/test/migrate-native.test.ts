@@ -96,6 +96,31 @@ describe('CLI migrate/db push with --native (native engine)', () => {
         expect(output).toContain('No schema changes detected');
     });
 
+    it('migrate diff --native summarizes or scripts the difference', async () => {
+        const { workDir } = await createProject(model, { provider: 'sqlite' });
+
+        // default: migration history (none yet) -> schema
+        expect(runCli('migrate diff --native', workDir)).toContain('- create table "User"');
+        const script = runCli('migrate diff --native --from empty --to schema --script', workDir);
+        expect(script).toMatch(/create table "User"/i);
+
+        runCli('migrate dev --native --name init', workDir);
+        expect(runCli('migrate diff --native --exit-code', workDir)).toContain('No difference detected.');
+        expect(runCli('migrate diff --native --from database --to migrations --exit-code', workDir)).toContain(
+            'No difference detected.',
+        );
+
+        // a pending schema change makes --exit-code fail with 2
+        fs.appendFileSync(path.join(workDir, 'zenstack/schema.zmodel'), '\nmodel Post {\n    id String @id\n}\n');
+        let status: number | undefined;
+        try {
+            runCli('migrate diff --native --exit-code', workDir);
+        } catch (err: any) {
+            status = err.status;
+        }
+        expect(status).toBe(2);
+    });
+
     it('migrate resolve --native requires one of --applied / --rolled-back', async () => {
         const { workDir } = await createProject(model, { provider: 'sqlite' });
         expect(() => runCli('migrate resolve --native', workDir)).toThrow();

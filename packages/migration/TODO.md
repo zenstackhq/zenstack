@@ -165,7 +165,13 @@ We rely on Kysely's migrator (name-only tracking). Missing vs Prisma's `_prisma_
 
 ## 4. CLI command parity
 
-- [ ] `migrate diff` (from/to schema|db|migrations|empty → SQL or summary) — previews, CI checks, squashing
+- [x] `migrate diff` — `MigrationEngine.diff(from, to)` over `empty | schema | migrations |
+    database` (the database only as `from`, read through push's live comparison; no rename
+      detection). `zen migrate diff --native [--from] [--to] [--script] [--exit-code]` prints a
+      summary (`describeChange`) or, with `--script`, SQL — rendered by evaluating the generated
+      Kysely body against a recording driver (`renderSql`), so it is exactly what a migration
+      runs (verified: the script builds a database identical to `migrate dev`'s). `--exit-code`
+      exits 2 on a difference, for CI. Defaults to history → schema (preview the next migration).
 - [ ] Tie `db pull` to the engine so a pulled schema round-trips to a no-op baseline (emit the
       `map:` annotations for non-convention constraint/index names — the "residual" case)
 - [x] `resolve --rolled-back` — clears a recorded failure so the next deploy retries the

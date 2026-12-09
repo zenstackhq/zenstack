@@ -184,6 +184,29 @@ function createProgram() {
         .description('Resolve issues with database migrations in deployment databases')
         .action((options) => migrateAction('resolve', options));
 
+    migrateCommand
+        .command('diff')
+        .addOption(schemaOption)
+        .addOption(noVersionCheckOption)
+        .addOption(migrationsOption)
+        .addOption(nativeOption)
+        .addOption(
+            new Option('--from <source>', 'the state to diff from')
+                .choices(['empty', 'schema', 'migrations', 'database'])
+                .default('migrations'),
+        )
+        .addOption(
+            new Option('--to <source>', 'the state to diff to')
+                .choices(['empty', 'schema', 'migrations'])
+                .default('schema'),
+        )
+        .addOption(new Option('--script', 'print the SQL a migration would run instead of a summary'))
+        .addOption(new Option('--exit-code', 'exit with code 2 when the states differ'))
+        .description(
+            'Compare two schema states — the ZModel schema, the migration history, the database, or empty (native engine)',
+        )
+        .action((options) => migrateAction('diff', options));
+
     const dbCommand = program.command('db').description('Manage your database schema during development');
 
     dbCommand
@@ -343,6 +366,11 @@ async function main() {
             console.error(colors.red(`Unhandled error: ${e}`));
             exitCode = 1;
         }
+    }
+
+    // a command may set a non-zero exit code without failing (e.g. `migrate diff --exit-code`)
+    if (exitCode === 0 && typeof process.exitCode === 'number') {
+        exitCode = process.exitCode;
     }
 
     if (

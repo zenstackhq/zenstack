@@ -25,8 +25,11 @@ export async function applyChanges(
     snapshot: Snapshot,
     provider: Provider,
 ): Promise<void> {
-    const body = generateMigrateBody(changes, provider, snapshot, { lenient: true });
-    // the generated statements are plain JS referencing only `db` and `sql`
+    await evaluateMigrateBody(db, generateMigrateBody(changes, provider, snapshot, { lenient: true }));
+}
+
+/** Runs a generated `migrate` body (plain JS referencing only `db` and `sql`) against `db`. */
+export async function evaluateMigrateBody(db: Kysely<any>, body: string): Promise<void> {
     const run = new Function(
         'db',
         'sql',

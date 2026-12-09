@@ -164,6 +164,22 @@ export interface MigrationStatus {
     failed?: { at: string; error: string };
 }
 
+/**
+ * A schema state for {@link MigrationEngine.diff}: an empty schema, the ZModel schema (the
+ * engine's `schema`), the migration history (its latest snapshot, applied or not), or the
+ * live database.
+ */
+export type DiffSource = 'empty' | 'schema' | 'migrations' | 'database';
+
+/** Result of {@link MigrationEngine.diff}. */
+export interface DiffResult {
+    /** The changes from `from` to `to` (no rename detection — drops and creates). */
+    changes: SchemaChange[];
+
+    /** The `to` state, as a snapshot (codegen and SQL rendering read column details from it). */
+    snapshot: Snapshot;
+}
+
 /** Result of {@link MigrationEngine.detectDrift}. */
 export interface DriftReport {
     /**
@@ -346,6 +362,42 @@ export class MigrationEngine {
         } finally {
             await unlock();
             await db.destroy();
+        }
+    }
+
+    /**
+     * Diffs two schema states without touching migrations (`migrate diff`): e.g. the history
+     * against the schema to preview the next migration, or the database against the history
+     * to inspect drift. The database can only be the `from` side — its state is read through
+     * the same live comparison as {@link push}. Render the result with {@link describeChange},
+     * {@link generateMigrateBody} or {@link renderSql}.
+     */
+    async diff(from: DiffSource, to: DiffSource): Promise<DiffResult> {
+        if (to === 'database') {
+            throw new MigrationError(
+                MigrationErrorReason.INVALID_STATE,
+                'The database can only be the "from" side of a diff.',
+            );
+        }
+        if (from === 'migrations' || to === 'migrations') {
+            this.assertProvider();
+        }
+        const snapshot = this.snapshotOf(to);
+        if (from === 'database') {
+            const current = await introspectCurrentState(this.options.connectionUrl, this.provider);
+            return { changes: diffForPush(current, snapshot, true).changes, snapshot };
+        }
+        return { changes: diffSnapshots(this.snapshotOf(from), snapshot), snapshot };
+    }
+
+    private snapshotOf(source: Exclude<DiffSource, 'database'>): Snapshot {
+        switch (source) {
+            case 'empty':
+                return emptySnapshot(this.provider);
+            case 'schema':
+                return buildSnapshot(this.options.schema);
+            case 'migrations':
+                return this.readLatestSnapshot();
         }
     }
 

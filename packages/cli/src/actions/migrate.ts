@@ -34,6 +34,9 @@ type ResolveOptions = CommonOptions & {
     rolledBack?: string;
 };
 
+/** Commands only the native engine implements. */
+const NATIVE_ONLY_COMMANDS = ['baseline', 'diff'];
+
 /**
  * CLI action for migration-related commands
  */
@@ -45,9 +48,9 @@ export async function run(command: string, options: CommonOptions) {
         return;
     }
 
-    if (command === 'baseline') {
+    if (NATIVE_ONLY_COMMANDS.includes(command)) {
         throw new CliError(
-            '`migrate baseline` is only available with the native migration engine. Pass --native or set ZENSTACK_NATIVE_MIGRATE=1.',
+            `\`migrate ${command}\` is only available with the native migration engine. Pass --native or set ZENSTACK_NATIVE_MIGRATE=1.`,
         );
     }
 

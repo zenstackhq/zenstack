@@ -13,6 +13,7 @@ export * from './provider-traits';
 export * from './push';
 export * from './rename';
 export * from './snapshot';
+export * from './sql-render';
 export * from './type-mapping';
 export * from './types';
 export * from './writer';
