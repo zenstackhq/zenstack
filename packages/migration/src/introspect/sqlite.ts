@@ -81,13 +81,14 @@ export async function introspectSqlite(
 
             // Detect single-column unique constraints by inspecting each unique index.
             // PRAGMA index_info: returns the columns that make up an index.
-            // If a unique (non-partial) index has exactly one column, that column is "unique".
-            const uniqueSingleColumn = new Set<string>();
+            // If a unique (non-partial) index has exactly one column, that column is "unique"
+            // (keyed to the index name, so a name off convention round-trips through `map:`).
+            const uniqueSingleColumn = new Map<string, string>();
             const uniqueIndexRows = idxList.filter((r) => r.unique === 1 && r.partial !== 1);
             for (const idx of uniqueIndexRows) {
                 const idxCols = all<{ name: string }>(`PRAGMA index_info('${idx.name.replace(/'/g, "''")}')`);
-                if (idxCols.length === 1 && idxCols[0]?.name) {
-                    uniqueSingleColumn.add(idxCols[0].name);
+                if (idxCols.length === 1 && idxCols[0]?.name && !uniqueSingleColumn.has(idxCols[0].name)) {
+                    uniqueSingleColumn.set(idxCols[0].name, idx.name);
                 }
             }
 
@@ -232,7 +233,7 @@ export async function introspectSqlite(
                     nullable: c.notnull !== 1,
                     default: defaultValue,
                     unique: uniqueSingleColumn.has(c.name),
-                    unique_name: null,
+                    unique_name: uniqueSingleColumn.get(c.name) ?? null,
                 });
             }
 

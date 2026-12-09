@@ -98,13 +98,37 @@ function buildTable(schema: SchemaDef, modelDef: ModelDef): TableSnapshot {
         foreignKeys.push(delegateFk);
     }
 
-    return {
+    const table: TableSnapshot = {
         name: tableName,
         columns,
         primaryKey: buildPrimaryKey(modelDef),
         indexes: buildIndexes(modelDef, tableName, provider),
         foreignKeys,
     };
+    // an explicit primary-key constraint name (`@id(map:)` / `@@id(map:)`), where the provider
+    // names the constraint (PostgreSQL; MySQL's is always PRIMARY)
+    const pkName = primaryKeyMap(modelDef);
+    if (pkName && providerTraits(provider).renamePkConstraintOnTableRename) {
+        table.primaryKeyName = pkName;
+    }
+    return table;
+}
+
+/** The `map:` of a model's `@@id`, or of its single `@id` field. */
+function primaryKeyMap(modelDef: ModelDef): string | undefined {
+    const modelId = modelDef.attributes?.find((a) => a.name === '@@id');
+    if (modelId) {
+        return mapArg(modelId);
+    }
+    for (const fieldDef of Object.values(modelDef.fields)) {
+        if (fieldDef.id && (!fieldDef.originModel || fieldDef.originModel === modelDef.name)) {
+            const attr = fieldDef.attributes?.find((a) => a.name === '@id');
+            if (attr) {
+                return mapArg(attr);
+            }
+        }
+    }
+    return undefined;
 }
 
 /** Builds the delegate foreign key linking a polymorphic sub-model's table to its base table. */
@@ -302,6 +326,13 @@ function buildIndexes(modelDef: ModelDef, tableName: string, provider: Provider)
                 continue;
             }
             columns = [columnName(fieldDef)];
+            const attr = fieldDef.attributes?.find((a) => a.name === '@unique');
+            add({
+                name: (attr && mapArg(attr)) ?? uniqueIndexName(provider, tableName, columns),
+                columns,
+                unique: true,
+            });
+            continue;
         } else {
             const fields = Object.keys(value);
             if (fields.length === modelDef.idFields.length && fields.every((f, i) => f === modelDef.idFields[i])) {
@@ -316,7 +347,11 @@ function buildIndexes(modelDef: ModelDef, tableName: string, provider: Provider)
             }
             columns = fields.map((f) => columnName(modelDef.fields[f]!));
         }
-        add({ name: uniqueIndexName(provider, tableName, columns), columns, unique: true });
+        // the `@@unique` declaring these columns may name the index with `map:`
+        const attr = modelDef.attributes?.find(
+            (a) => a.name === '@@unique' && arraysEqual(indexColumns(a, modelDef), columns),
+        );
+        add({ name: (attr && mapArg(attr)) ?? uniqueIndexName(provider, tableName, columns), columns, unique: true });
     }
 
     // regular indexes from `@@index([...], map?)`
@@ -328,7 +363,7 @@ function buildIndexes(modelDef: ModelDef, tableName: string, provider: Provider)
         if (columns.length === 0) {
             continue;
         }
-        add({ name: mappedIndexName(attr) ?? indexName(provider, tableName, columns), columns, unique: false });
+        add({ name: mapArg(attr) ?? indexName(provider, tableName, columns), columns, unique: false });
     }
 
     return indexes;
@@ -350,8 +385,8 @@ function indexColumns(attr: NonNullable<ModelDef['attributes']>[number], modelDe
     return columns;
 }
 
-/** Reads an explicit `map:` index name, if present. */
-function mappedIndexName(attr: NonNullable<ModelDef['attributes']>[number]): string | undefined {
+/** Reads an attribute's explicit `map:` (constraint/index name) argument, if present. */
+function mapArg(attr: NonNullable<ModelDef['attributes']>[number]): string | undefined {
     const mapArg = attr.args?.find((a) => a.name === 'map');
     if (mapArg) {
         const value = ExpressionUtils.getLiteralValue(mapArg.value);
@@ -379,8 +414,9 @@ function buildForeignKey(
         return undefined;
     }
     const columns = relation.fields.map((f) => columnName(modelDef.fields[f]!));
+    const relationAttr = fieldDef.attributes?.find((a) => a.name === '@relation');
     return {
-        name: foreignKeyName(provider, tableName, columns),
+        name: (relationAttr && mapArg(relationAttr)) ?? foreignKeyName(provider, tableName, columns),
         columns,
         refTable: mappedName(targetModel.attributes, '@@map') ?? targetModel.name,
         refColumns: relation.references.map((f) => columnName(targetModel.fields[f]!)),
@@ -390,6 +426,10 @@ function buildForeignKey(
 }
 
 // #region helpers
+
+function arraysEqual(a: readonly string[], b: readonly string[]): boolean {
+    return a.length === b.length && a.every((v, i) => v === b[i]);
+}
 
 function columnName(fieldDef: FieldDef): string {
     return mappedName(fieldDef.attributes, '@map') ?? fieldDef.name;

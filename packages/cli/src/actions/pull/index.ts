@@ -10,6 +10,8 @@ import {
 import { AstUtils, type Reference, type AstNode, type CstNode } from 'langium';
 import { lowerCaseFirst } from '@zenstackhq/common-helpers';
 import type { PullOptions } from '../db';
+import { foreignKeyName, indexName, primaryKeyName, uniqueIndexName } from '@zenstackhq/migration';
+import type { DataSourceProviderType } from '@zenstackhq/schema';
 import type { Cascade, IntrospectedEnum, IntrospectedTable, IntrospectionProvider } from './provider';
 import { getAttributeRef, getDbName, getEnumRef } from './utils';
 import { resolveNameCasing } from './casing';
@@ -110,6 +112,7 @@ export type Relation = {
 export function syncTable({
     model,
     provider,
+    providerType,
     table,
     services,
     options,
@@ -119,6 +122,8 @@ export function syncTable({
     model: Model;
     oldModel: Model;
     provider: IntrospectionProvider;
+    /** The datasource provider — names that follow its conventions get no `map:`. */
+    providerType: DataSourceProviderType;
     services: ZModelServices;
     options: PullOptions;
     defaultSchema: string;
@@ -134,6 +139,13 @@ export function syncTable({
     const relations: Relation[] = [];
     const { name, modified } = resolveNameCasing(options.modelCasing, table.name);
     const multiPk = table.columns.filter((c) => c.pk).length > 1;
+    // a primary-key constraint name off the `<table>_pkey` convention round-trips through `map:`
+    // (only PostgreSQL names it; MySQL's is always PRIMARY, SQLite's isn't introspected)
+    const pkIndexName = table.indexes.find((i) => i.primary)?.name;
+    const pkMap =
+        providerType === 'postgresql' && pkIndexName && pkIndexName !== primaryKeyName(providerType, table.name)
+            ? pkIndexName
+            : undefined;
 
     const modelFactory = new DataModelFactory().setName(name).setIsView(table.type === 'view');
     modelFactory.setContainer(model);
@@ -220,7 +232,13 @@ export function syncTable({
             });
 
             if (column.pk && !multiPk) {
-                builder.addAttribute((b) => b.setDecl(idAttribute));
+                builder.addAttribute((b) => {
+                    b.setDecl(idAttribute);
+                    if (pkMap) {
+                        b.addArg((ab) => ab.StringLiteral.setValue(pkMap), 'map');
+                    }
+                    return b;
+                });
             }
 
             // Add field-type-based attributes (e.g., @updatedAt for DateTime fields, @db.* attributes)
@@ -254,12 +272,11 @@ export function syncTable({
             if (column.unique && !column.pk) {
                 builder.addAttribute((b) => {
                     b.setDecl(uniqueAttribute);
-                    // Only add map if the unique constraint name differs from default patterns
-                    // Default patterns: TableName_columnName_key (Prisma) or just columnName (MySQL)
+                    // map a name off the migration engine's (Prisma's) convention, so the
+                    // pulled schema reproduces the database's exact index names
                     const isDefaultName =
                         !column.unique_name ||
-                        column.unique_name === `${table.name}_${column.name}_key` ||
-                        column.unique_name === column.name;
+                        column.unique_name === uniqueIndexName(providerType, table.name, [column.name]);
                     if (!isDefaultName) {
                         b.addArg((ab) => ab.StringLiteral.setValue(column.unique_name!), 'map');
                     }
@@ -279,7 +296,7 @@ export function syncTable({
 
     const pkColumns = table.columns.filter((c) => c.pk).map((c) => c.name);
     if (multiPk) {
-        modelFactory.addAttribute((builder) =>
+        modelFactory.addAttribute((builder) => {
             builder.setDecl(modelIdAttribute).addArg((argBuilder) => {
                 const arrayExpr = argBuilder.ArrayExpr;
                 pkColumns.forEach((c) => {
@@ -290,8 +307,12 @@ export function syncTable({
                     arrayExpr.addItem((itemBuilder) => itemBuilder.ReferenceExpr.setTarget(ref));
                 });
                 return arrayExpr;
-            }),
-        );
+            });
+            if (pkMap) {
+                builder.addArg((ab) => ab.StringLiteral.setValue(pkMap), 'map');
+            }
+            return builder;
+        });
     }
 
     const hasUniqueConstraint = table.columns.some((c) => c.unique || c.pk) || table.indexes.some((i) => i.unique);
@@ -359,9 +380,11 @@ export function syncTable({
                     return arrayExpr;
                 });
 
-            const suffix = index.unique ? '_key' : '_idx';
-
-            if (index.name !== `${table.name}_${index.columns.map((c) => c.name).join('_')}${suffix}`) {
+            const columns = index.columns.map((c) => c.name);
+            const conventional = index.unique
+                ? uniqueIndexName(providerType, table.name, columns)
+                : indexName(providerType, table.name, columns);
+            if (index.name !== conventional) {
                 attr.addArg((argBuilder) => argBuilder.StringLiteral.setValue(index.name), 'map');
             }
 
@@ -381,6 +404,7 @@ export function syncTable({
 export function syncRelation({
     model,
     relation,
+    providerType,
     services,
     options,
     selfRelation,
@@ -388,6 +412,8 @@ export function syncRelation({
 }: {
     model: Model;
     relation: Relation;
+    /** The datasource provider — a foreign-key name that follows its convention gets no `map:`. */
+    providerType: DataSourceProviderType;
     services: ZModelServices;
     options: PullOptions;
     //self included
@@ -519,7 +545,7 @@ export function syncRelation({
         }
 
         // Check if the FK constraint name differs from the default pattern
-        const defaultFkName = `${relation.table}_${relation.columns.join('_')}_fkey`;
+        const defaultFkName = foreignKeyName(providerType, relation.table, relation.columns as string[]);
         if (relation.fk_name && relation.fk_name !== defaultFkName)
             ab.addArg((ab) => ab.StringLiteral.setValue(relation.fk_name), 'map');
 

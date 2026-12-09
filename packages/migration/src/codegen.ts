@@ -368,12 +368,19 @@ class MigrationCodeGenerator {
     private createTable(table: TableSnapshot, nameOverride?: string): string {
         const lines: string[] = [`    await db.schema.createTable('${nameOverride ?? table.name}')`];
 
+        // a single `@id` with an explicit constraint name needs a named table-level constraint
+        const namedSinglePk = table.primaryKey.length === 0 && table.primaryKeyName !== undefined;
         for (const column of Object.values(table.columns)) {
-            lines.push(this.columnDefinition(column));
+            lines.push(this.columnDefinition(namedSinglePk ? { ...column, primaryKey: false } : column));
         }
 
-        if (table.primaryKey.length > 0) {
-            const cols = table.primaryKey.map((c) => `'${c}'`).join(', ');
+        const pkColumns = namedSinglePk
+            ? Object.values(table.columns)
+                  .filter((c) => c.primaryKey)
+                  .map((c) => c.name)
+            : table.primaryKey;
+        if (pkColumns.length > 0) {
+            const cols = pkColumns.map((c) => `'${c}'`).join(', ');
             lines.push(`        .addPrimaryKeyConstraint('${this.primaryKeyName(table)}', [${cols}])`);
         }
 

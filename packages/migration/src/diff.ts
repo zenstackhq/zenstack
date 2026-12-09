@@ -1,3 +1,4 @@
+import { primaryKeyName } from './conventions';
 import { providerTraits } from './provider-traits';
 import { EMPTY_RENAME_PLAN, type RenameMapping, type RenamePlan } from './rename';
 import type { ColumnSnapshot, EnumSnapshot, ForeignKeySnapshot, IndexSnapshot, Snapshot, TableSnapshot } from './types';
@@ -24,9 +25,10 @@ export type SchemaChange =
     | { kind: 'drop-table'; table: TableSnapshot }
     // A table (model) rename — preserves the table and its data. `to` is the new table def.
     | { kind: 'rename-table'; from: string; to: TableSnapshot }
-    // Renames the primary-key constraint after a table rename (PostgreSQL doesn't rename
-    // constraints with the table), keeping the `<table>_pkey` naming convention true —
-    // drop-primary-key relies on it. `from` is the old table name; `table` is the new def.
+    // Renames the primary-key constraint when its name changes — after a table rename
+    // (PostgreSQL doesn't rename constraints with the table) or a `map:` change — keeping the
+    // snapshot's name true; drop-primary-key relies on it. `from` is the old table name;
+    // `table` is the new def.
     // `fromName` is the old constraint name when it wasn't the conventional `<from>_pkey`.
     | { kind: 'rename-primary-key'; table: TableSnapshot; from: string; fromName?: string }
     | { kind: 'add-column'; table: TableSnapshot; column: ColumnSnapshot; fk?: ForeignKeySnapshot }
@@ -154,19 +156,6 @@ export function diffSnapshots(
         if (renamedFrom) {
             // rename the table first, then reconcile its contents against the renamed table
             changes.push({ kind: 'rename-table', from: renamedFrom, to: table });
-            // pg doesn't rename constraints with the table — restate the PK constraint name
-            // so the `<table>_pkey` convention stays true for this and later migrations
-            if (
-                providerTraits(to.provider).renamePkConstraintOnTableRename &&
-                effectivePrimaryKey(from.tables[renamedFrom]!).length > 0
-            ) {
-                changes.push({
-                    kind: 'rename-primary-key',
-                    table,
-                    from: renamedFrom,
-                    fromName: from.tables[renamedFrom]!.primaryKeyName,
-                });
-            }
             changes.push(...diffTable(from.tables[renamedFrom]!, table, tableContext(columnRenames)));
         } else {
             const before = from.tables[table.name];
@@ -266,6 +255,17 @@ function diffTable(from: TableSnapshot, to: TableSnapshot, context: TableDiffCon
     }
 
     const changes: SchemaChange[] = [];
+
+    // pg doesn't rename constraints with the table, and an explicit `map:` may change — restate
+    // the PK constraint name so the snapshot's name (the `<table>_pkey` convention or the map)
+    // stays true for this and later migrations; drop-primary-key relies on it
+    if (providerTraits(provider).renamePkConstraintOnTableRename && fromPk.length > 0 && toPk.length > 0) {
+        const fromName = from.primaryKeyName ?? primaryKeyName(provider, from.name);
+        const toName = to.primaryKeyName ?? primaryKeyName(provider, to.name);
+        if (fromName !== toName) {
+            changes.push({ kind: 'rename-primary-key', table: to, from: from.name, fromName: from.primaryKeyName });
+        }
+    }
 
     // a renamed foreign key is renamed in place where the provider can; otherwise (MySQL) it's
     // dropped and re-added under its new name, together with its implicit backing index

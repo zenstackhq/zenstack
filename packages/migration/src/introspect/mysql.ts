@@ -210,26 +210,23 @@ SELECT
                     )
                 ),
                 'unique_name', (
-                    SELECT COALESCE(
-                        CASE WHEN c.COLUMN_KEY = 'UNI' THEN c.COLUMN_NAME ELSE NULL END,
-                        (
-                            SELECT s_uni.INDEX_NAME
-                            FROM INFORMATION_SCHEMA.STATISTICS s_uni
-                            WHERE s_uni.TABLE_SCHEMA = c.TABLE_SCHEMA
-                                AND s_uni.TABLE_NAME = c.TABLE_NAME
-                                AND s_uni.COLUMN_NAME = c.COLUMN_NAME
-                                AND s_uni.NON_UNIQUE = 0
-                                AND s_uni.INDEX_NAME != 'PRIMARY'
-                                AND (
-                                    SELECT COUNT(*)
-                                    FROM INFORMATION_SCHEMA.STATISTICS s_cnt
-                                    WHERE s_cnt.TABLE_SCHEMA = s_uni.TABLE_SCHEMA
-                                        AND s_cnt.TABLE_NAME = s_uni.TABLE_NAME
-                                        AND s_cnt.INDEX_NAME = s_uni.INDEX_NAME
-                                ) = 1
-                            LIMIT 1
-                        )
-                    )
+                    -- the actual single-column unique index name (not the column name), so
+                    -- a name off convention round-trips through \`map:\`
+                    SELECT s_uni.INDEX_NAME
+                    FROM INFORMATION_SCHEMA.STATISTICS s_uni
+                    WHERE s_uni.TABLE_SCHEMA = c.TABLE_SCHEMA
+                        AND s_uni.TABLE_NAME = c.TABLE_NAME
+                        AND s_uni.COLUMN_NAME = c.COLUMN_NAME
+                        AND s_uni.NON_UNIQUE = 0
+                        AND s_uni.INDEX_NAME != 'PRIMARY'
+                        AND (
+                            SELECT COUNT(*)
+                            FROM INFORMATION_SCHEMA.STATISTICS s_cnt
+                            WHERE s_cnt.TABLE_SCHEMA = s_uni.TABLE_SCHEMA
+                                AND s_cnt.TABLE_NAME = s_uni.TABLE_NAME
+                                AND s_cnt.INDEX_NAME = s_uni.INDEX_NAME
+                        ) = 1
+                    LIMIT 1
                 ),
 
                 -- computed: true if column has a generation expression (virtual or stored)

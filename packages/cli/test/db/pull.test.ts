@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -279,6 +280,62 @@ model User {
 
             const restoredSchema = getSchema(workDir);
             expect(restoredSchema).toEqual(schema);
+        });
+
+        it('should round-trip off-convention names to a no-op baseline', async () => {
+            // Prisma (which builds the database here) names primary keys only on PostgreSQL,
+            // and foreign keys everywhere but SQLite
+            const provider = getTestDbProvider();
+            const pkMap = provider === 'postgresql' ? '(map: "post_pk")' : '';
+            const fkMap = provider === 'sqlite' ? '' : ', map: "post_author_fk"';
+            // a fresh database per run: the per-test default outlives a run, and a rerun would find
+            // the migration tracking tables the baseline below creates
+            const dbName = `test_pull_roundtrip_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+            const prelude = `datasource db {\n    provider = '${provider}'\n    url = '${getTestDbUrl(provider, provider === 'sqlite' ? './test.db' : dbName)}'\n}`;
+            const { workDir } = await createProject(
+                `${prelude}
+
+model User {
+    id    Int    @id @default(autoincrement())
+    email String @unique(map: "user_email_uq")
+    first String
+    last  String
+    posts Post[]
+
+    @@unique([first, last], map: "user_name_uq")
+    @@index([last], map: "user_last_ix")
+}
+
+model Post {
+    id       Int  @id${pkMap}
+    author   User @relation(fields: [authorId], references: [id]${fkMap})
+    authorId Int
+}`,
+                { customPrelude: true },
+            );
+            runCli('db push', workDir);
+
+            const schemaFile = path.join(workDir, 'zenstack/schema.zmodel');
+            fs.writeFileSync(schemaFile, prelude);
+            runCli('db pull --indent 4', workDir);
+
+            const restored = getSchema(workDir);
+            for (const name of ['user_email_uq', 'user_name_uq', 'user_last_ix']) {
+                expect(restored).toMatch(new RegExp(`map: ['"]${name}['"]`));
+            }
+            if (provider !== 'sqlite') {
+                expect(restored).toMatch(/map: ['"]post_author_fk['"]/);
+            }
+            if (provider === 'postgresql') {
+                expect(restored).toMatch(/map: ['"]post_pk['"]/);
+            }
+
+            // the pulled schema describes the database exactly: baseline, then nothing to do
+            runCli('migrate baseline --native', workDir);
+            expect(runCli('migrate diff --native --from database --to schema --exit-code', workDir)).toContain(
+                'No difference detected.',
+            );
+            expect(runCli('db push --native', workDir)).toContain('already in sync');
         });
 
         it('should restore schema with composite primary keys', async () => {

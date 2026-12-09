@@ -248,6 +248,7 @@ export async function runPull(options: PullOptions) {
                 table,
                 model: newModel,
                 provider,
+                providerType: datasource.provider,
                 services,
                 options,
                 defaultSchema: datasource.defaultSchema,
@@ -280,6 +281,7 @@ export async function runPull(options: PullOptions) {
             syncRelation({
                 model: newModel,
                 relation,
+                providerType: datasource.provider,
                 services,
                 options,
                 selfRelation,

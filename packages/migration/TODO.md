@@ -166,14 +166,21 @@ We rely on Kysely's migrator (name-only tracking). Missing vs Prisma's `_prisma_
 ## 4. CLI command parity
 
 - [x] `migrate diff` — `MigrationEngine.diff(from, to)` over `empty | schema | migrations |
-    database` (the database only as `from`, read through push's live comparison; no rename
+  database` (the database only as `from`, read through push's live comparison; no rename
       detection). `zen migrate diff --native [--from] [--to] [--script] [--exit-code]` prints a
       summary (`describeChange`) or, with `--script`, SQL — rendered by evaluating the generated
       Kysely body against a recording driver (`renderSql`), so it is exactly what a migration
       runs (verified: the script builds a database identical to `migrate dev`'s). `--exit-code`
       exits 2 on a difference, for CI. Defaults to history → schema (preview the next migration).
-- [ ] Tie `db pull` to the engine so a pulled schema round-trips to a no-op baseline (emit the
-      `map:` annotations for non-convention constraint/index names — the "residual" case)
+- [x] Tie `db pull` to the engine so a pulled schema round-trips to a no-op baseline — the
+      snapshot now honors `map:` on `@id`/`@@id` (pg; a single named `@id` becomes a named
+      table-level constraint), `@unique`/`@@unique` and `@relation` (it already did on
+      `@@index`), and a PK constraint name change (table rename or `map:`) is a
+      `rename-primary-key`. Pull decides "off convention" with the engine's own naming functions
+      (incl. identifier truncation) and emits `@id`/`@@id(map:)` on pg. Introspection fixes along
+      the way: SQLite now reports single-column unique index names, and MySQL reported the
+      column name instead of the unique index's. Verified: push → pull → baseline → `migrate
+    diff --from database` and `db push` are no-ops on all three providers.
 - [x] `resolve --rolled-back` — clears a recorded failure so the next deploy retries the
       migration (see failed-migration state, §2)
 - [ ] First-class squash/consolidate flow (we have `baseline`, not squash)
