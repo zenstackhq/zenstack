@@ -69,12 +69,14 @@ Ordered by impact. Checkboxes are open items.
       instead of drop-old + create-new, which MySQL refused for an index backing a foreign key
       ("Cannot drop index … needed in a foreign key constraint" — hit by renaming a join table).
       SQLite has no `RENAME INDEX` and keeps drop + create (it has no such restriction).
-- [ ] FK constraint names drift after a **table rename** (pg + MySQL) — like the PK case above,
-      a renamed table's FK constraints keep their old names, but later snapshots derive fresh
-      conventional names, so a later `drop-foreign-key` (FK removed or `onDelete`/`onUpdate`
-      changed) targets a name that doesn't exist. Fix like the PK: rename FK constraints with
-      the table on pg (`RENAME CONSTRAINT`); MySQL has no constraint rename, so drop + re-add.
-      (Indexes are immune — they're diffed by name, so a rename yields drop-old + create-new.)
+- [x] FK constraint names follow a **table rename** — a foreign key whose definition matches but
+      whose (conventional) name changed is renamed: `rename-foreign-key` (`RENAME CONSTRAINT`) on
+      pg; on MySQL, which can't rename constraints, a drop + re-add, with the implicit backing
+      index (named after the constraint; present iff no explicit index/PK starts with the FK
+      columns) renamed alongside. SQLite never addresses FKs by name, so it emits nothing. FK
+      identity now also follows a renamed _target_ table, so incoming FKs are no longer
+      needlessly dropped and re-added (or, on SQLite, rebuilt). Edge: overlapping composite FKs
+      on MySQL can share one implicit index, which the snapshot can't tell apart.
 - [x] **Prisma physical-schema parity suite** (`tests/e2e/migration/prisma-parity.test.ts`) —
       for each schema case, builds one DB via our `db push`, one via our `migrate dev`, and a
       Prisma-built reference, then deep-introspects (types, defaults, PKs, index/constraint

@@ -8,11 +8,13 @@ import {
     currentProvider,
     readRows,
     runFlow,
+    runHistory,
     seedRows,
     tableNames,
     withDb,
     type Provider,
 } from './support/harness';
+import { introspectPhysicalSchema } from './support/physical-schema';
 
 /**
  * A resolver that treats every appearing table/column/enum as a rename of a disappearing one,
@@ -161,6 +163,68 @@ describe(`rename resolution (${provider})`, () => {
             expect(changes[0]).toMatchObject({ from: 'User_email_key', index: { name: 'User_mail_key' } });
         });
 
+        it('renames foreign keys along with their table', async () => {
+            const from = buildSnapshot(
+                await compile(
+                    `model User { ${ID}  posts Post[] }  model Post { ${ID}  author User @relation(fields: [authorId], references: [id])  authorId Int }`,
+                    provider,
+                ),
+            );
+            const to = buildSnapshot(
+                await compile(
+                    `model User { ${ID}  posts Article[] }  model Article { ${ID}  author User @relation(fields: [authorId], references: [id])  authorId Int }`,
+                    provider,
+                ),
+            );
+
+            const plan = await resolveRenames(from, to, renameAll);
+            const changes = diffSnapshots(from, to, plan).filter(
+                (c) => c.kind !== 'rename-table' && c.kind !== 'rename-primary-key',
+            );
+
+            if (provider === 'postgresql') {
+                expect(changes).toEqual([
+                    expect.objectContaining({
+                        kind: 'rename-foreign-key',
+                        from: 'Post_authorId_fkey',
+                        fk: expect.objectContaining({ name: 'Article_authorId_fkey' }),
+                    }),
+                ]);
+            } else if (provider === 'mysql') {
+                // no constraint rename on MySQL: drop + re-add, and the implicit backing index
+                // (named after the constraint) follows the new name
+                expect(changes.map((c) => c.kind)).toEqual(['drop-foreign-key', 'rename-index', 'add-foreign-key']);
+                expect(changes[1]).toMatchObject({
+                    from: 'Post_authorId_fkey',
+                    index: { name: 'Article_authorId_fkey' },
+                });
+            } else {
+                // SQLite never addresses foreign keys by name
+                expect(changes).toEqual([]);
+            }
+        });
+
+        it('leaves foreign keys pointing at a renamed table alone', async () => {
+            const from = buildSnapshot(
+                await compile(
+                    `model User { ${ID}  posts Post[] }  model Post { ${ID}  author User @relation(fields: [authorId], references: [id])  authorId Int }`,
+                    provider,
+                ),
+            );
+            const to = buildSnapshot(
+                await compile(
+                    `model Account { ${ID}  posts Post[] }  model Post { ${ID}  author Account @relation(fields: [authorId], references: [id])  authorId Int }`,
+                    provider,
+                ),
+            );
+
+            const plan = await resolveRenames(from, to, renameAll);
+            const changes = diffSnapshots(from, to, plan);
+
+            // every provider rewrites the references of a renamed table itself
+            expect(changes.map((c) => c.kind).filter((k) => k !== 'rename-primary-key')).toEqual(['rename-table']);
+        });
+
         it('falls back to drop + create with no resolver', async () => {
             const from = buildSnapshot(await compile(`model User { ${ID}  name String }`, provider));
             const to = buildSnapshot(await compile(`model User { ${ID}  fullName String }`, provider));
@@ -257,6 +321,46 @@ describe(`rename resolution (${provider})`, () => {
                             return result.rows[0]?.conname;
                         });
                         expect(conname).toBe('Account_pkey');
+                    }
+                } finally {
+                    await db.cleanup();
+                }
+            });
+        }
+    });
+
+    // a renamed table's foreign keys must carry the new conventional names, or a later
+    // migration that drops one (here: an onDelete change) targets a name that doesn't exist
+    describe('rename a model, then change one of its relations', () => {
+        for (const flow of FLOWS) {
+            it(flow, async () => {
+                const db = await createTestDb(provider);
+                try {
+                    const post = (name: string, extra = '') =>
+                        `model User { ${ID}  posts ${name}[] }  model ${name} { ${ID}  author User @relation(fields: [authorId], references: [id]${extra})  authorId Int }`;
+                    await runHistory(db, flow, [
+                        { schema: await compile(post('Post'), provider) },
+                        { schema: await compile(post('Article'), provider), resolver: renameAll },
+                        { schema: await compile(post('Article', ', onDelete: Cascade'), provider) },
+                    ]);
+
+                    // the cascade is in effect under the new constraint name
+                    await seedRows(db, 'User', [{ id: 1 }]);
+                    await seedRows(db, 'Article', [{ id: 1, authorId: 1 }]);
+                    await withDb(db, (k) => k.deleteFrom('User').execute());
+                    expect(await readRows(db, 'Article')).toEqual([]);
+
+                    if (provider !== 'sqlite') {
+                        const physical = await introspectPhysicalSchema(db);
+                        expect(physical.tables['Article']!.foreignKeys.map((fk) => fk.name)).toEqual([
+                            'Article_authorId_fkey',
+                        ]);
+                        if (provider === 'mysql') {
+                            // the implicit backing index followed the constraint
+                            expect(physical.tables['Article']!.indexes.map((i) => i.name)).toEqual([
+                                'Article_authorId_fkey',
+                            ]);
+                        }
                     }
                 } finally {
                     await db.cleanup();

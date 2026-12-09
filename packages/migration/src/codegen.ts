@@ -310,6 +310,12 @@ class MigrationCodeGenerator {
         return `    await db.schema.alterTable('${change.table.name}').dropConstraint('${change.fk.name}').execute();`;
     }
 
+    /** Renames a foreign-key constraint in place (only emitted where the provider supports it). */
+    @emit('rename-foreign-key')
+    _renameForeignKey(change: ChangeOf<'rename-foreign-key'>) {
+        return `    await sql\`ALTER TABLE "${change.table.name}" RENAME CONSTRAINT "${change.from}" TO "${change.fk.name}"\`.execute(db);`;
+    }
+
     /** MySQL's primary key is always named PRIMARY — drop it with DROP PRIMARY KEY. */
     @emit('drop-primary-key')
     _dropPrimaryKey(change: ChangeOf<'drop-primary-key'>) {

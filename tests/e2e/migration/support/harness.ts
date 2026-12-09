@@ -286,6 +286,32 @@ export async function runFlow(
     return runMigrateDeploy(db, from, to, opts);
 }
 
+/** One step of a multi-migration history (see {@link runHistory}). */
+export interface HistoryStep {
+    schema: SchemaDef;
+
+    /** Rename resolver used when authoring this step's migration. */
+    resolver?: RenameResolver;
+}
+
+/**
+ * Authors one migration per step, in order, and applies them: `dev` deploys after each step
+ * (like repeated `migrate dev` runs on one database); `deploy` authors the whole history
+ * first and applies it to the fresh database in one go.
+ */
+export async function runHistory(db: TestDb, flow: 'dev' | 'deploy', steps: HistoryStep[]): Promise<void> {
+    const migrationsDir = path.join(db.workDir, 'migrations');
+    for (const [i, step] of steps.entries()) {
+        await makeEngine(step.schema, db, migrationsDir, i, step.resolver).generate(`step${i}`);
+        if (flow === 'dev') {
+            await deployOrThrow(makeEngine(step.schema, db, migrationsDir, i));
+        }
+    }
+    if (flow === 'deploy') {
+        await deployOrThrow(makeEngine(steps[steps.length - 1]!.schema, db, migrationsDir));
+    }
+}
+
 // #region raw data access (for data-preservation assertions)
 
 /** Opens a raw Kysely connection to the test database (no name mapping). */

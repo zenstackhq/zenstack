@@ -46,6 +46,11 @@ export type SchemaChange =
     // referential actions (onDelete/onUpdate) changed.
     | { kind: 'add-foreign-key'; table: TableSnapshot; fk: ForeignKeySnapshot }
     | { kind: 'drop-foreign-key'; table: TableSnapshot; fk: ForeignKeySnapshot }
+    // A foreign key whose definition is unchanged but whose name changed — e.g. after a table
+    // rename, since names derive from the owning table. Only emitted for providers that can
+    // rename a constraint in place (PostgreSQL); MySQL drops + re-adds it, and SQLite never
+    // addresses foreign keys by name. `from` is the old name; `fk` is the new def.
+    | { kind: 'rename-foreign-key'; table: TableSnapshot; from: string; fk: ForeignKeySnapshot }
     // A primary-key change (composite `@@id` or single `@id` move) — drop then re-add the
     // constraint on pg/mysql (`columns` are the new PK columns); rebuild on sqlite.
     | { kind: 'add-primary-key'; table: TableSnapshot; columns: string[] }
@@ -132,6 +137,12 @@ export function diffSnapshots(
 
     const oldTableOf = new Map(renamePlan.tables.map((m) => [m.to, m.from]));
     const renamedFromTables = new Set(renamePlan.tables.map((m) => m.from));
+    const tableContext = (columnRenames: RenameMapping[]): TableDiffContext => ({
+        provider: to.provider,
+        columnRenames,
+        enumRenames: newEnumOf,
+        tableRenames: new Map(renamePlan.tables.map((m) => [m.from, m.to])),
+    });
 
     // tables to create (in dependency order) and to alter
     const createOrder = topoSortTables(to);
@@ -154,13 +165,13 @@ export function diffSnapshots(
                     fromName: from.tables[renamedFrom]!.primaryKeyName,
                 });
             }
-            changes.push(...diffTable(from.tables[renamedFrom]!, table, to.provider, columnRenames, newEnumOf));
+            changes.push(...diffTable(from.tables[renamedFrom]!, table, tableContext(columnRenames)));
         } else {
             const before = from.tables[table.name];
             if (!before) {
                 changes.push({ kind: 'create-table', table });
             } else {
-                changes.push(...diffTable(before, table, to.provider, columnRenames, newEnumOf));
+                changes.push(...diffTable(before, table, tableContext(columnRenames)));
             }
         }
     }
@@ -189,13 +200,22 @@ export function diffSnapshots(
     return changes;
 }
 
-function diffTable(
-    from: TableSnapshot,
-    to: TableSnapshot,
-    provider: Snapshot['provider'],
-    columnRenames: RenameMapping[] = [],
-    enumRenames: Map<string, string> = new Map(),
-): SchemaChange[] {
+/** Rename decisions and provider info a single table diff needs. */
+interface TableDiffContext {
+    provider: Snapshot['provider'];
+
+    /** Column renames within this table. */
+    columnRenames: RenameMapping[];
+
+    /** Old enum name -> new enum name. */
+    enumRenames: Map<string, string>;
+
+    /** Old table name -> new table name (across the whole schema). */
+    tableRenames: Map<string, string>;
+}
+
+function diffTable(from: TableSnapshot, to: TableSnapshot, context: TableDiffContext): SchemaChange[] {
+    const { provider, columnRenames, enumRenames } = context;
     const oldColumnOf = new Map(columnRenames.map((m) => [m.to, m.from])); // new column -> old column
     const renamedFromColumns = new Set(columnRenames.map((m) => m.from));
 
@@ -213,7 +233,11 @@ function diffTable(
     const droppedColumns = new Set(
         Object.keys(from.columns).filter((n) => !to.columns[n] && !renamedFromColumns.has(n)),
     );
-    const { adds: fkAdds, drops: fkDrops } = diffForeignKeys(from, to, addedColumns, droppedColumns, provider);
+    const {
+        adds: fkAdds,
+        drops: fkDrops,
+        renames: fkRenames,
+    } = diffForeignKeys(from, to, addedColumns, droppedColumns, context);
 
     // SQLite's native DROP COLUMN refuses columns that participate in a foreign key or an index
     const droppedConstrainedColumn = [...droppedColumns].some(
@@ -241,10 +265,28 @@ function diffTable(
 
     const changes: SchemaChange[] = [];
 
+    // a renamed foreign key is renamed in place where the provider can; otherwise (MySQL) it's
+    // dropped and re-added under its new name, together with its implicit backing index
+    const fkIndexChanges: SchemaChange[] = [];
+    for (const { before, after } of fkRenames) {
+        if (providerTraits(provider).rebuildTableForAlters) {
+            // SQLite never addresses a foreign key by name; a later rebuild uses the new one
+            continue;
+        }
+        if (providerTraits(provider).renameForeignKey) {
+            changes.push({ kind: 'rename-foreign-key', table: to, from: before.name, fk: after });
+        } else {
+            fkDrops.push(before);
+            fkAdds.push(after);
+            fkIndexChanges.push(...implicitFkIndexChanges(from, to, before, after));
+        }
+    }
+
     // drop foreign keys first
     for (const fk of fkDrops) {
         changes.push({ kind: 'drop-foreign-key', table: to, fk });
     }
+    changes.push(...fkIndexChanges);
 
     // indexes are compared by name; a name change with an otherwise identical definition is
     // renamed in place where the provider can (see `pairRenamedIndexes`), else dropped + created
@@ -358,23 +400,66 @@ function pairRenamedIndexes(
 }
 
 /**
- * Diffs foreign keys by their (columns -> target) key, ignoring the constraint name so a
- * relation rename is a no-op. Single-column FKs on just-added/just-dropped columns are handled
- * inline by add-column / drop-column and excluded here. A change to `onDelete`/`onUpdate` is a
- * drop + re-add of the constraint.
+ * On a provider without constraint renames (MySQL), the changes keeping a renamed foreign
+ * key's implicit backing index in line with it. MySQL creates that index (named after the
+ * constraint) only when no other index — or the primary key — starts with the FK's columns,
+ * and drops it once one does; the snapshots therefore tell whether it exists. It's renamed
+ * along with the constraint, or dropped when a covering index takes over in this migration.
+ */
+function implicitFkIndexChanges(
+    from: TableSnapshot,
+    to: TableSnapshot,
+    before: ForeignKeySnapshot,
+    after: ForeignKeySnapshot,
+): SchemaChange[] {
+    if (coversColumns(from, before.columns)) {
+        return []; // backed by an explicit index — nothing implicit to follow the rename
+    }
+    const implicit: IndexSnapshot = { name: before.name, columns: before.columns, unique: false };
+    if (coversColumns(to, after.columns)) {
+        // a covering index arrives in this migration; it will back the re-added FK
+        return [{ kind: 'drop-index', table: to, index: implicit }];
+    }
+    return [{ kind: 'rename-index', table: to, from: before.name, index: { ...implicit, name: after.name } }];
+}
+
+/** Whether an index or the primary key of `table` starts with `columns`, in order. */
+function coversColumns(table: TableSnapshot, columns: string[]): boolean {
+    const startsWith = (candidate: string[]) =>
+        candidate.length >= columns.length && columns.every((c, i) => candidate[i] === c);
+    return startsWith(effectivePrimaryKey(table)) || table.indexes.some((index) => startsWith(index.columns));
+}
+
+/**
+ * Diffs foreign keys by their (columns -> target) key, following table renames on the target
+ * side. A matching key with a different constraint name is a rename. Single-column FKs on
+ * just-added/just-dropped columns are handled inline by add-column / drop-column and excluded
+ * here. A change to `onDelete`/`onUpdate` is a drop + re-add of the constraint.
  */
 function diffForeignKeys(
     from: TableSnapshot,
     to: TableSnapshot,
     addedColumns: Set<string>,
     droppedColumns: Set<string>,
-    provider: Snapshot['provider'],
-): { adds: ForeignKeySnapshot[]; drops: ForeignKeySnapshot[] } {
-    const inlineWithColumn = providerTraits(provider).inlineForeignKeys;
-    const fromByKey = new Map(from.foreignKeys.map((fk) => [fkKey(fk), fk]));
+    context: TableDiffContext,
+): {
+    adds: ForeignKeySnapshot[];
+    drops: ForeignKeySnapshot[];
+    renames: Array<{ before: ForeignKeySnapshot; after: ForeignKeySnapshot }>;
+} {
+    const inlineWithColumn = providerTraits(context.provider).inlineForeignKeys;
+    // a renamed target table carries its incoming foreign keys along (all providers rewrite
+    // the references), so compare old FKs as if they already pointed at the new name
+    const fromByKey = new Map(
+        from.foreignKeys.map((fk) => [
+            fkKey({ ...fk, refTable: context.tableRenames.get(fk.refTable) ?? fk.refTable }),
+            fk,
+        ]),
+    );
     const toByKey = new Map(to.foreignKeys.map((fk) => [fkKey(fk), fk]));
     const adds: ForeignKeySnapshot[] = [];
     const drops: ForeignKeySnapshot[] = [];
+    const renames: Array<{ before: ForeignKeySnapshot; after: ForeignKeySnapshot }> = [];
 
     for (const [key, fk] of toByKey) {
         if (inlineWithColumn && fk.columns.length === 1 && addedColumns.has(fk.columns[0]!)) {
@@ -387,6 +472,8 @@ function diffForeignKeys(
             // when the onDelete/onUpdate action changes, drop the old FK and add the new one
             drops.push(before);
             adds.push(fk);
+        } else if (before.name !== fk.name) {
+            renames.push({ before, after: fk });
         }
     }
     for (const [key, fk] of fromByKey) {
@@ -397,7 +484,7 @@ function diffForeignKeys(
             drops.push(fk);
         }
     }
-    return { adds, drops };
+    return { adds, drops, renames };
 }
 
 /**

@@ -62,6 +62,9 @@ export interface ProviderTraits {
      */
     renameIndex: boolean;
 
+    /** Foreign-key constraints can be renamed in place (`ALTER TABLE … RENAME CONSTRAINT`). */
+    renameForeignKey: boolean;
+
     /** The primary key is anonymous — dropped via `DROP PRIMARY KEY`, not by constraint name. */
     anonymousPrimaryKey: boolean;
 
@@ -115,6 +118,7 @@ const TRAITS: Record<DataSourceProviderType, ProviderTraits> = {
         alterColumnByRedefinition: false,
         dropIndexRequiresTable: false,
         renameIndex: false,
+        renameForeignKey: false,
         anonymousPrimaryKey: false,
         renamePkConstraintOnTableRename: false,
         joinTablePrimaryKey: false,
@@ -144,6 +148,7 @@ const TRAITS: Record<DataSourceProviderType, ProviderTraits> = {
         alterColumnByRedefinition: false,
         dropIndexRequiresTable: false,
         renameIndex: true,
+        renameForeignKey: true,
         anonymousPrimaryKey: false,
         renamePkConstraintOnTableRename: true,
         joinTablePrimaryKey: true,
@@ -172,6 +177,7 @@ const TRAITS: Record<DataSourceProviderType, ProviderTraits> = {
         alterColumnByRedefinition: true,
         dropIndexRequiresTable: true,
         renameIndex: true,
+        renameForeignKey: false,
         anonymousPrimaryKey: true,
         renamePkConstraintOnTableRename: false,
         joinTablePrimaryKey: false,
