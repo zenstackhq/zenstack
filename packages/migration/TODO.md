@@ -135,7 +135,9 @@ We rely on Kysely's migrator (name-only tracking). Missing vs Prisma's `_prisma_
       `--create-only` (stays off the database) and while a migration failure is unresolved.
 - [ ] Shadow-database validation (optional — verify the full history replays cleanly from scratch;
       not needed for diffing since snapshots are our recorded state)
-- [ ] `migration_lock.toml` equivalent (provider guard — refuse if the provider changed)
+- [x] `migration_lock.toml` equivalent (provider guard) — no extra file needed: every
+      `snapshot.json` records its provider, so `generate`, `deploy`, `reset` and `detectDrift`
+      refuse (`PROVIDER_MISMATCH`) when the latest snapshot's provider differs from the schema's
 - [ ] Stronger locking on pg (advisory lock vs the current `zenstack_migration_lock` table lock)
 
 ## 3. Data-safety UX

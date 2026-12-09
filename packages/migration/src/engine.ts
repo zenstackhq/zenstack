@@ -209,6 +209,7 @@ export class MigrationEngine {
      */
     async generate(name: string): Promise<GenerateResult> {
         const before = this.readLatestSnapshot();
+        this.assertProvider(before);
         const after = buildSnapshot(this.options.schema);
         const renamePlan = await resolveRenames(before, after, this.options.resolver);
         const changes = diffSnapshots(before, after, renamePlan);
@@ -299,6 +300,10 @@ export class MigrationEngine {
 
     /** Applies all pending migrations using Kysely's migrator. */
     async deploy(): Promise<DeployResult> {
+        const mismatch = this.providerMismatch();
+        if (mismatch) {
+            return { error: mismatch, unverified: [] };
+        }
         const db = await createKysely(this.provider, this.options.connectionUrl);
         try {
             await this.ensureMigrationTable(db);
@@ -353,6 +358,7 @@ export class MigrationEngine {
      * inconsistent; `deploy` reports that).
      */
     async detectDrift(): Promise<DriftReport> {
+        this.assertProvider();
         const db = await createKysely(this.provider, this.options.connectionUrl);
         let applied: string[];
         try {
@@ -414,6 +420,10 @@ export class MigrationEngine {
      * Development only — all data is lost.
      */
     async reset(): Promise<DeployResult> {
+        const mismatch = this.providerMismatch();
+        if (mismatch) {
+            return { error: mismatch, unverified: [] };
+        }
         const db = await createKysely(this.provider, this.options.connectionUrl);
         try {
             await this.dropAllTables(db);
@@ -676,6 +686,31 @@ export class MigrationEngine {
             migrationTableName: MIGRATION_TABLE,
             migrationLockTableName: MIGRATION_LOCK_TABLE,
         });
+    }
+
+    /**
+     * The provider guard (Prisma's `migration_lock.toml`): migrations are provider-specific
+     * DDL, so a history authored for one provider must not be applied to — or extended for —
+     * another. Each snapshot records its provider; the latest one speaks for the history.
+     * Returns the error to report, if any.
+     */
+    private providerMismatch(latest = this.readLatestSnapshot()): MigrationError | undefined {
+        if (!this.hasMigrations() || latest.provider === this.provider) {
+            return undefined;
+        }
+        return new MigrationError(
+            MigrationErrorReason.PROVIDER_MISMATCH,
+            `The migrations in "${this.options.migrationsDir}" were authored for "${latest.provider}", but the ` +
+                `schema's datasource provider is "${this.provider}". Migrations are provider-specific: move the ` +
+                `existing migrations aside and start a new history for "${this.provider}" (e.g. with "migrate dev").`,
+        );
+    }
+
+    private assertProvider(latest?: Snapshot): void {
+        const mismatch = this.providerMismatch(latest);
+        if (mismatch) {
+            throw mismatch;
+        }
     }
 
     /** Reads the snapshot of the most recent migration folder, or an empty snapshot. */

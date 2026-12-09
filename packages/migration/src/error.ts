@@ -28,6 +28,11 @@ export enum MigrationErrorReason {
     MIGRATION_FAILED = 'migration-failed',
 
     /**
+     * The migrations were authored for a different database provider than the schema's.
+     */
+    PROVIDER_MISMATCH = 'provider-mismatch',
+
+    /**
      * The requested operation is not valid in the current migration state.
      */
     INVALID_STATE = 'invalid-state',
