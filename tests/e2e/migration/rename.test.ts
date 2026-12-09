@@ -125,6 +125,42 @@ describe(`rename resolution (${provider})`, () => {
             ]);
         });
 
+        it('renames indexes in place along with the table where the provider can', async () => {
+            const from = buildSnapshot(
+                await compile(`model User { ${ID}  email String @unique  name String @@index([name]) }`, provider),
+            );
+            const to = buildSnapshot(
+                await compile(`model Account { ${ID}  email String @unique  name String @@index([name]) }`, provider),
+            );
+
+            const plan = await resolveRenames(from, to, renameAll);
+            const changes = diffSnapshots(from, to, plan);
+            const indexChanges = changes
+                .filter((c) => c.kind.endsWith('-index'))
+                .map((c) => (c.kind === 'rename-index' ? `${c.kind}:${c.from}->${c.index.name}` : c.kind));
+
+            if (provider === 'sqlite') {
+                // no RENAME INDEX on SQLite — drop + create
+                expect(indexChanges.sort()).toEqual(['create-index', 'create-index', 'drop-index', 'drop-index']);
+            } else {
+                expect(indexChanges.sort()).toEqual([
+                    'rename-index:User_email_key->Account_email_key',
+                    'rename-index:User_name_idx->Account_name_idx',
+                ]);
+            }
+        });
+
+        it.runIf(provider !== 'sqlite')('follows a column rename when pairing a renamed index', async () => {
+            const from = buildSnapshot(await compile(`model User { ${ID}  email String @unique }`, provider));
+            const to = buildSnapshot(await compile(`model User { ${ID}  mail String @unique }`, provider));
+
+            const plan = await resolveRenames(from, to, renameAll);
+            const changes = diffSnapshots(from, to, plan);
+
+            expect(changes.map((c) => c.kind)).toEqual(['rename-index', 'rename-column']);
+            expect(changes[0]).toMatchObject({ from: 'User_email_key', index: { name: 'User_mail_key' } });
+        });
+
         it('falls back to drop + create with no resolver', async () => {
             const from = buildSnapshot(await compile(`model User { ${ID}  name String }`, provider));
             const to = buildSnapshot(await compile(`model User { ${ID}  fullName String }`, provider));

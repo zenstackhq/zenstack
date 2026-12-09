@@ -63,10 +63,12 @@ Ordered by impact. Checkboxes are open items.
       `<table>_AB_unique` index instead of the primary key: `db push` leaves that index alone
       (it doesn't reconcile primary keys), but nothing converts it to the primary key, so a
       later rename of that join table fails on the missing `<table>_AB_pkey` constraint.
-- [ ] Index renames after a **table rename** fail on MySQL when the index backs a foreign key
-      (drop-old runs before create-new, and MySQL refuses: "Cannot drop index … needed in a
-      foreign key constraint"). Hit by renaming a join table (relation renamed); fix by
-      creating the new index first or using `RENAME INDEX`.
+- [x] Index renames after a **table rename** — an index whose name changed but whose
+      definition (uniqueness, columns — following column renames) didn't is now renamed in place
+      (`rename-index`: `ALTER INDEX … RENAME TO` on pg, `ALTER TABLE … RENAME INDEX` on MySQL)
+      instead of drop-old + create-new, which MySQL refused for an index backing a foreign key
+      ("Cannot drop index … needed in a foreign key constraint" — hit by renaming a join table).
+      SQLite has no `RENAME INDEX` and keeps drop + create (it has no such restriction).
 - [ ] FK constraint names drift after a **table rename** (pg + MySQL) — like the PK case above,
       a renamed table's FK constraints keep their old names, but later snapshots derive fresh
       conventional names, so a later `drop-foreign-key` (FK removed or `onDelete`/`onUpdate`

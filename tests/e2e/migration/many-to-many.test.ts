@@ -215,45 +215,52 @@ describe(`implicit many-to-many join tables (${provider})`, () => {
         });
     });
 
-    // skipped on MySQL: the rename re-creates the table's indexes under their new names
-    // (drop old, then create new), and MySQL refuses to drop an index that backs a foreign
-    // key — "Cannot drop index '_PostToTag_AB_unique': needed in a foreign key constraint"
-    it.skipIf(provider === 'mysql')(
-        'renames the join table, preserving its rows, when the relation is named',
-        async () => {
-            const renameAll: RenameResolver = {
-                resolveTableRenames: ({ created, deleted }) => [{ from: deleted[0]!, to: created[0]! }],
-            };
-            const db = await createTestDb(provider);
-            try {
-                const from = await compile(POST_TAG, provider);
-                const to = await compile(
-                    POST_TAG.replace('tags Tag[]', 'tags Tag[] @relation("Tagging")').replace(
-                        'posts Post[]',
-                        'posts Post[] @relation("Tagging")',
-                    ),
-                    provider,
-                );
-                await runFlow(db, 'dev', from, to, { seed: (d) => seedLink(d), resolver: renameAll });
+    describe('renames the join table, preserving its rows, when the relation is named', () => {
+        for (const flow of ['dev', 'deploy'] as const) {
+            it(flow, async () => {
+                const renameAll: RenameResolver = {
+                    resolveTableRenames: ({ created, deleted }) => [{ from: deleted[0]!, to: created[0]! }],
+                };
+                const db = await createTestDb(provider);
+                try {
+                    const from = await compile(POST_TAG, provider);
+                    const to = await compile(
+                        POST_TAG.replace('tags Tag[]', 'tags Tag[] @relation("Tagging")').replace(
+                            'posts Post[]',
+                            'posts Post[] @relation("Tagging")',
+                        ),
+                        provider,
+                    );
+                    await runFlow(db, flow, from, to, { seed: (d) => seedLink(d), resolver: renameAll });
 
-                const tables = tableNames(await db.introspect());
-                expect(tables).toContain('_Tagging');
-                expect(tables).not.toContain('_PostToTag');
-                expect(await readRows(db, '_Tagging')).toEqual([{ A: 1, B: 1 }]);
+                    const tables = tableNames(await db.introspect());
+                    expect(tables).toContain('_Tagging');
+                    expect(tables).not.toContain('_PostToTag');
+                    expect(await readRows(db, '_Tagging')).toEqual([{ A: 1, B: 1 }]);
 
-                if (provider === 'postgresql') {
-                    // the primary-key constraint follows the table rename
+                    // the indexes follow the table rename — renamed in place on pg/MySQL (MySQL
+                    // refuses to drop an index backing a foreign key), recreated on SQLite
                     const physical = await introspectPhysicalSchema(db);
-                    expect(physical.tables['_Tagging']!.primaryKey).toEqual({
-                        name: '_Tagging_AB_pkey',
-                        columns: ['A', 'B'],
-                    });
+                    const indexNames = physical.tables['_Tagging']!.indexes.map((i) => i.name);
+                    expect(indexNames).toContain('_Tagging_B_index');
+                    expect(indexNames.some((n) => n.startsWith('_PostToTag'))).toBe(false);
+                    if (provider !== 'postgresql') {
+                        expect(indexNames).toContain('_Tagging_AB_unique');
+                    }
+
+                    if (provider === 'postgresql') {
+                        // the primary-key constraint follows the table rename
+                        expect(physical.tables['_Tagging']!.primaryKey).toEqual({
+                            name: '_Tagging_AB_pkey',
+                            columns: ['A', 'B'],
+                        });
+                    }
+                } finally {
+                    await db.cleanup();
                 }
-            } finally {
-                await db.cleanup();
-            }
-        },
-    );
+            });
+        }
+    });
 
     // a database built by Prisma < 6 carries the pair's uniqueness as an index, not the primary key
     it.runIf(provider === 'postgresql')('push leaves a legacy unique index on the join table alone', async () => {

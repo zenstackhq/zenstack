@@ -56,6 +56,12 @@ export interface ProviderTraits {
     /** `DROP INDEX` requires the owning table (`DROP INDEX … ON table`) and has no `IF EXISTS`. */
     dropIndexRequiresTable: boolean;
 
+    /**
+     * Indexes can be renamed in place (PostgreSQL `ALTER INDEX … RENAME TO`, MySQL
+     * `ALTER TABLE … RENAME INDEX`). SQLite has no such statement — it drops and recreates.
+     */
+    renameIndex: boolean;
+
     /** The primary key is anonymous — dropped via `DROP PRIMARY KEY`, not by constraint name. */
     anonymousPrimaryKey: boolean;
 
@@ -108,6 +114,7 @@ const TRAITS: Record<DataSourceProviderType, ProviderTraits> = {
         rebuildTableForAlters: true,
         alterColumnByRedefinition: false,
         dropIndexRequiresTable: false,
+        renameIndex: false,
         anonymousPrimaryKey: false,
         renamePkConstraintOnTableRename: false,
         joinTablePrimaryKey: false,
@@ -136,6 +143,7 @@ const TRAITS: Record<DataSourceProviderType, ProviderTraits> = {
         rebuildTableForAlters: false,
         alterColumnByRedefinition: false,
         dropIndexRequiresTable: false,
+        renameIndex: true,
         anonymousPrimaryKey: false,
         renamePkConstraintOnTableRename: true,
         joinTablePrimaryKey: true,
@@ -163,6 +171,7 @@ const TRAITS: Record<DataSourceProviderType, ProviderTraits> = {
         rebuildTableForAlters: false,
         alterColumnByRedefinition: true,
         dropIndexRequiresTable: true,
+        renameIndex: true,
         anonymousPrimaryKey: true,
         renamePkConstraintOnTableRename: false,
         joinTablePrimaryKey: false,

@@ -277,6 +277,17 @@ class MigrationCodeGenerator {
             : `    await db.schema.dropIndex('${change.index.name}')${this.ifExists}.execute();`;
     }
 
+    /**
+     * Renames an index in place (only emitted where the provider supports it). MySQL index
+     * names are scoped to their table, so the rename goes through `ALTER TABLE`.
+     */
+    @emit('rename-index')
+    _renameIndex(change: ChangeOf<'rename-index'>) {
+        return this.traits.dropIndexRequiresTable
+            ? `    await sql.raw('ALTER TABLE \`${change.table.name}\` RENAME INDEX \`${change.from}\` TO \`${change.index.name}\`').execute(db);`
+            : `    await sql\`ALTER INDEX "${change.from}" RENAME TO "${change.index.name}"\`.execute(db);`;
+    }
+
     /** An `ALTER TABLE … ADD CONSTRAINT … FOREIGN KEY …` statement. */
     @emit('add-foreign-key')
     _addForeignKey(change: ChangeOf<'add-foreign-key'>) {

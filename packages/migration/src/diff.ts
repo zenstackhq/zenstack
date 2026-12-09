@@ -37,6 +37,11 @@ export type SchemaChange =
     | { kind: 'alter-column'; table: TableSnapshot; from: ColumnSnapshot; to: ColumnSnapshot }
     | { kind: 'create-index'; table: TableSnapshot; index: IndexSnapshot }
     | { kind: 'drop-index'; table: TableSnapshot; index: IndexSnapshot }
+    // An index whose definition (columns, uniqueness) is unchanged but whose name changed — e.g.
+    // after a table rename, which changes every conventional index name. Renamed in place on
+    // providers that support it, so an index backing a foreign key never has to be dropped
+    // (MySQL refuses to drop one). `from` is the old name; `index` is the new def.
+    | { kind: 'rename-index'; table: TableSnapshot; from: string; index: IndexSnapshot }
     // A foreign key added/dropped on already-existing columns, or recreated because its
     // referential actions (onDelete/onUpdate) changed.
     | { kind: 'add-foreign-key'; table: TableSnapshot; fk: ForeignKeySnapshot }
@@ -241,13 +246,21 @@ function diffTable(
         changes.push({ kind: 'drop-foreign-key', table: to, fk });
     }
 
-    // indexes are compared by name (a `map:` rename is a drop + create)
+    // indexes are compared by name; a name change with an otherwise identical definition is
+    // renamed in place where the provider can (see `pairRenamedIndexes`), else dropped + created
     const fromIndexes = new Map(from.indexes.map((i) => [i.name, i]));
     const toIndexes = new Map(to.indexes.map((i) => [i.name, i]));
+    const renamedIndexes = providerTraits(provider).renameIndex
+        ? pairRenamedIndexes(from, to, columnRenames)
+        : new Map<string, IndexSnapshot>();
+    const renamedFromIndexes = new Set([...renamedIndexes.values()].map((i) => i.name));
     for (const [name, index] of fromIndexes) {
-        if (!toIndexes.has(name)) {
+        if (!toIndexes.has(name) && !renamedFromIndexes.has(name)) {
             changes.push({ kind: 'drop-index', table: to, index });
         }
+    }
+    for (const [name, before] of renamedIndexes) {
+        changes.push({ kind: 'rename-index', table: to, from: before.name, index: toIndexes.get(name)! });
     }
 
     for (const [name, column] of Object.entries(to.columns)) {
@@ -274,7 +287,7 @@ function diffTable(
     // create indexes after the column loop, so indexes on just-added columns have their
     // columns in place (drops were emitted before the column changes, above)
     for (const [name, index] of toIndexes) {
-        if (!fromIndexes.has(name)) {
+        if (!fromIndexes.has(name) && !renamedIndexes.has(name)) {
             changes.push({ kind: 'create-index', table: to, index });
         }
     }
@@ -300,6 +313,48 @@ function diffTable(
     }
 
     return changes;
+}
+
+/**
+ * Pairs indexes that disappeared from `from` with indexes that appeared in `to` when their
+ * definitions match (same uniqueness, same columns in order — following column renames).
+ * Returns new index name -> old index. Each old index is paired at most once.
+ */
+function pairRenamedIndexes(
+    from: TableSnapshot,
+    to: TableSnapshot,
+    columnRenames: RenameMapping[],
+): Map<string, IndexSnapshot> {
+    const newColumnOf = new Map(columnRenames.map((m) => [m.from, m.to]));
+    const toNames = new Set(to.indexes.map((i) => i.name));
+    const fromNames = new Set(from.indexes.map((i) => i.name));
+    const signature = (index: IndexSnapshot, columns: string[]) => `${index.unique ? 'u' : 'i'}:${columns.join(',')}`;
+
+    // candidates: old indexes that no longer exist by name, keyed by their post-rename signature
+    const dropped = new Map<string, IndexSnapshot[]>();
+    for (const index of from.indexes) {
+        if (toNames.has(index.name)) {
+            continue;
+        }
+        const key = signature(
+            index,
+            index.columns.map((c) => newColumnOf.get(c) ?? c),
+        );
+        dropped.set(key, [...(dropped.get(key) ?? []), index]);
+    }
+
+    const pairs = new Map<string, IndexSnapshot>();
+    for (const index of to.indexes) {
+        if (fromNames.has(index.name)) {
+            continue;
+        }
+        const candidates = dropped.get(signature(index, index.columns));
+        const match = candidates?.shift();
+        if (match) {
+            pairs.set(index.name, match);
+        }
+    }
+    return pairs;
 }
 
 /**
