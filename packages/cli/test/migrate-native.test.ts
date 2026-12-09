@@ -18,9 +18,7 @@ describe('CLI migrate/db push with --native (native engine)', () => {
         runCli('migrate dev --native --name init', workDir);
 
         expect(fs.existsSync(path.join(workDir, 'zenstack/test.db'))).toBe(true);
-        const migrations = fs
-            .readdirSync(path.join(workDir, 'zenstack/migrations'))
-            .filter((f) => f.endsWith('_init'));
+        const migrations = fs.readdirSync(path.join(workDir, 'zenstack/migrations')).filter((f) => f.endsWith('_init'));
         expect(migrations).toHaveLength(1);
         const dir = path.join(workDir, 'zenstack/migrations', migrations[0]!);
         for (const artifact of MIGRATION_ARTIFACTS) {
@@ -73,18 +71,47 @@ describe('CLI migrate/db push with --native (native engine)', () => {
 
         // baseline records the current state as applied without recreating anything
         runCli('migrate baseline --native --name init', workDir);
-        const migrations = fs
-            .readdirSync(path.join(workDir, 'zenstack/migrations'))
-            .filter((f) => f.endsWith('_init'));
+        const migrations = fs.readdirSync(path.join(workDir, 'zenstack/migrations')).filter((f) => f.endsWith('_init'));
         expect(migrations).toHaveLength(1);
 
         // deploy is a no-op — it must not try to recreate the existing tables
         expect(() => runCli('migrate deploy --native', workDir)).not.toThrow();
     });
 
-    it('migrate resolve --native requires --applied', async () => {
+    it('migrate resolve --native requires one of --applied / --rolled-back', async () => {
         const { workDir } = await createProject(model, { provider: 'sqlite' });
+        expect(() => runCli('migrate resolve --native', workDir)).toThrow();
+        // nothing failed, so there's nothing to roll back
         expect(() => runCli('migrate resolve --native --rolled-back foo', workDir)).toThrow();
+    });
+
+    it('migrate resolve --native --rolled-back unblocks a failed migration', async () => {
+        const { workDir } = await createProject(model, { provider: 'sqlite' });
+        runCli('migrate dev --native --name init', workDir);
+
+        // author a migration that fails after creating its table
+        const schemaPath = path.join(workDir, 'zenstack/schema.zmodel');
+        fs.appendFileSync(schemaPath, '\nmodel Post {\n    id String @id @default(cuid())\n}\n');
+        runCli('migrate dev --native --name add_post --create-only', workDir);
+        const folder = fs.readdirSync(path.join(workDir, 'zenstack/migrations')).find((f) => f.endsWith('_add_post'))!;
+        const file = path.join(workDir, 'zenstack/migrations', folder, 'migration.ts');
+        const original = fs.readFileSync(file, 'utf-8');
+        fs.writeFileSync(file, original.replace(/\n}\n$/, "\n    throw new Error('boom');\n}\n"));
+
+        expect(() => runCli('migrate deploy --native', workDir)).toThrow(/boom/);
+        // SQLite deploys aren't transactional: the failure is recorded and blocks deploys
+        expect(() => runCli('migrate deploy --native', workDir)).toThrow(/resolve --rolled-back/);
+
+        // undo the partial work, mark it rolled back, fix the migration, and deploy again
+        const db = new Database(path.join(workDir, 'zenstack/test.db'));
+        try {
+            db.exec('DROP TABLE "Post"');
+        } finally {
+            db.close();
+        }
+        runCli(`migrate resolve --native --rolled-back ${folder}`, workDir);
+        fs.writeFileSync(file, original);
+        expect(() => runCli('migrate deploy --native', workDir)).not.toThrow();
     });
 
     describe('data-loss warnings', () => {
@@ -181,9 +208,7 @@ model User {
         runCli('migrate dev --name init', workDir, { ZENSTACK_NATIVE_MIGRATE: '1' });
 
         // native engine ran: a migration folder with the native `snapshot.json` artifact exists
-        const migrations = fs
-            .readdirSync(path.join(workDir, 'zenstack/migrations'))
-            .filter((f) => f.endsWith('_init'));
+        const migrations = fs.readdirSync(path.join(workDir, 'zenstack/migrations')).filter((f) => f.endsWith('_init'));
         expect(migrations).toHaveLength(1);
         expect(fs.existsSync(path.join(workDir, 'zenstack/migrations', migrations[0]!, 'snapshot.json'))).toBe(true);
         expect(fs.existsSync(path.join(workDir, 'zenstack/test.db'))).toBe(true);

@@ -14,6 +14,12 @@ import { providerTraits } from './provider-traits';
 /** ZenStack's migration tracking table (overrides Kysely's `kysely_migration` default). */
 export const MIGRATION_TABLE = 'zenstack_migration';
 
+/**
+ * Records migrations that failed part-way on a provider whose deploys aren't transactional
+ * (MySQL, SQLite), so later deploys refuse to run until the failure is resolved (`migrate resolve`).
+ */
+export const MIGRATION_FAILURE_TABLE = 'zenstack_migration_failure';
+
 /** ZenStack's migration lock table. */
 export const MIGRATION_LOCK_TABLE = 'zenstack_migration_lock';
 

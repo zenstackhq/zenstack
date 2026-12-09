@@ -71,16 +71,22 @@ async function runBaseline(options: DevOptions) {
 }
 
 async function runResolve(options: ResolveOptions) {
-    if (options.rolledBack) {
+    if (!options.applied === !options.rolledBack) {
         throw new CliError(
-            '`migrate resolve --rolled-back` is not supported by the native engine. Failed migrations are resolved by rolling forward.',
+            '`migrate resolve` requires exactly one of `--applied <migration>` or `--rolled-back <migration>`.',
         );
     }
-    if (!options.applied) {
-        throw new CliError('`migrate resolve` requires `--applied <migration>` with the native engine.');
-    }
     const { engine } = await prepareEngine(options);
-    await engine.resolveApplied(options.applied);
+    if (options.rolledBack) {
+        try {
+            await engine.resolveRolledBack(options.rolledBack);
+        } catch (err) {
+            throw new CliError(err instanceof Error ? err.message : String(err));
+        }
+        logSuccess(`Marked migration as rolled back: ${options.rolledBack}. The next deploy will retry it.`);
+        return;
+    }
+    await engine.resolveApplied(options.applied!);
     logSuccess(`Marked migration as applied: ${options.applied}`);
 }
 
@@ -153,12 +159,22 @@ async function runStatus(options: CommonOptions) {
         return;
     }
     for (const m of status) {
-        const label = m.applied
-            ? m.unverified
-                ? colors.yellow('applied (unverified)')
-                : colors.green('applied')
-            : colors.yellow('pending');
+        const label = m.failed
+            ? colors.red('failed')
+            : m.applied
+              ? m.unverified
+                  ? colors.yellow('applied (unverified)')
+                  : colors.green('applied')
+              : colors.yellow('pending');
         logInfo(`  ${label}  ${m.name}`);
+    }
+    const failed = status.find((m) => m.failed);
+    if (failed) {
+        logWarning(
+            `\nMigration "${failed.name}" failed and may be partially applied: ${failed.failed!.error}\n` +
+                `Bring the database back to a consistent state, then run "migrate resolve --rolled-back ${failed.name}" ` +
+                `to retry it, or "migrate resolve --applied ${failed.name}" if you completed it by hand.`,
+        );
     }
 }
 
@@ -186,6 +202,14 @@ function reportUnsupported(changes: SchemaChange[]) {
 function reportDeploy(result: DeployResult) {
     if (result.error) {
         const message = result.error instanceof Error ? result.error.message : String(result.error);
+        if (result.failed) {
+            throw new CliError(
+                `Migration "${result.failed}" failed: ${message}\n` +
+                    'Migrations on this database are not transactional, so it may be partially applied. ' +
+                    'Further deploys are blocked until you bring the database back to a consistent state and run ' +
+                    `"migrate resolve --rolled-back ${result.failed}" (to retry it) or "--applied ${result.failed}" (if you completed it by hand).`,
+            );
+        }
         throw new CliError(`Migration failed: ${message}`);
     }
     if (result.unverified.length > 0) {

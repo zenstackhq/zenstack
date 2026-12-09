@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { applyChanges } from './applier';
-import { MIGRATION_LOCK_TABLE, MIGRATION_TABLE } from './conventions';
+import { MIGRATION_FAILURE_TABLE, MIGRATION_LOCK_TABLE, MIGRATION_TABLE } from './conventions';
 import { dataLossWarnings, filterDataLossRisks, type ConfirmDataLossCallback } from './data-loss';
 import { diffSnapshots, type SchemaChange } from './diff';
 import { MigrationError, MigrationErrorReason } from './error';
@@ -139,6 +139,14 @@ export interface DeployResult extends MigrationResultSet {
      * what was actually applied.
      */
     unverified: string[];
+
+    /**
+     * The migration that failed in this run and was recorded as failed — only on providers
+     * whose deploys aren't transactional (MySQL, SQLite), where it may be partially applied. Later deploys
+     * refuse to run until it's resolved ({@link MigrationEngine.resolveRolledBack} /
+     * {@link MigrationEngine.resolveApplied}).
+     */
+    failed?: string;
 }
 
 /**
@@ -151,6 +159,18 @@ export interface MigrationStatus {
 
     /** True when the migration is applied but has no recorded checksum to verify against. */
     unverified?: boolean;
+
+    /** Set when the migration failed part-way and the failure hasn't been resolved yet. */
+    failed?: { at: string; error: string };
+}
+
+/** A recorded migration failure (see {@link MIGRATION_FAILURE_TABLE}). */
+interface FailureRow {
+    name: string;
+
+    failed_at: string;
+
+    error: string | null;
 }
 
 /**
@@ -267,6 +287,17 @@ export class MigrationEngine {
         const db = await createKysely(this.provider, this.options.connectionUrl);
         try {
             await this.ensureMigrationTable(db);
+            // a migration that failed part-way earlier may have left the database half-migrated;
+            // refuse to build on top of it until someone resolves it
+            const failure = (await this.readFailures(db))[0];
+            if (failure) {
+                const error = new MigrationError(
+                    MigrationErrorReason.MIGRATION_FAILED,
+                    migrationFailedMessage(failure),
+                );
+                error.migration = failure.name;
+                return { error, unverified: [] };
+            }
             const rows = await this.readMigrationRows(db);
             const ignoreMismatch = !!this.options.ignoreChecksumMismatch;
             if (!ignoreMismatch) {
@@ -284,13 +315,13 @@ export class MigrationEngine {
             // applied earlier but never checksummed (an interrupted deploy) — the backfill
             // below adopts their current content without being able to verify it
             const unverified = rows.filter((r) => !r.checksum).map((r) => r.name);
-            const result = await this.createMigrator(db).migrateToLatest();
+            const { failed, ...result } = await this.migrateToLatest(db);
             if (!result.error) {
                 // when mismatches are ignored, adopt the edited files as canonical so
                 // subsequent deploys without the option succeed
                 await this.recordChecksums(db, ignoreMismatch);
             }
-            return { ...result, unverified };
+            return { ...result, unverified, failed };
         } finally {
             await db.destroy();
         }
@@ -302,11 +333,18 @@ export class MigrationEngine {
         try {
             const migrations = await this.createMigrator(db).getMigrations();
             const checksums = new Map((await this.readMigrationRows(db)).map((r) => [r.name, r.checksum]));
+            const failures = new Map((await this.readFailures(db)).map((f) => [f.name, f]));
             return migrations.map((m) => {
                 const applied = !!m.executedAt;
-                return applied && !checksums.get(m.name)
-                    ? { name: m.name, applied, unverified: true }
-                    : { name: m.name, applied };
+                const status: MigrationStatus = { name: m.name, applied };
+                if (applied && !checksums.get(m.name)) {
+                    status.unverified = true;
+                }
+                const failure = failures.get(m.name);
+                if (failure) {
+                    status.failed = { at: failure.failed_at, error: failure.error ?? '' };
+                }
+                return status;
             });
         } finally {
             await db.destroy();
@@ -323,12 +361,12 @@ export class MigrationEngine {
             await this.dropAllTables(db);
             // recreate the tracking table before the migrator does (it wouldn't add the checksum column)
             await this.ensureMigrationTable(db);
-            const result = await this.createMigrator(db).migrateToLatest();
+            const { failed, ...result } = await this.migrateToLatest(db);
             if (!result.error) {
                 await this.recordChecksums(db);
             }
             // the history was rebuilt from scratch, so nothing predates its checksum
-            return { ...result, unverified: [] };
+            return { ...result, unverified: [], failed };
         } finally {
             await db.destroy();
         }
@@ -365,6 +403,8 @@ export class MigrationEngine {
         const db = await createKysely(this.provider, this.options.connectionUrl);
         try {
             await this.ensureMigrationTable(db);
+            // completing a failed migration by hand resolves its failure
+            await this.clearFailure(db, name);
             const already = await db
                 .selectFrom(MIGRATION_TABLE)
                 .select('name')
@@ -381,6 +421,81 @@ export class MigrationEngine {
         } finally {
             await db.destroy();
         }
+    }
+
+    /**
+     * Resolves a failed migration as rolled back (the equivalent of `prisma migrate resolve
+     * --rolled-back`): clears its failure record so the next deploy retries it. Undoing
+     * whatever it partially applied is up to the caller — do that first.
+     */
+    async resolveRolledBack(name: string): Promise<void> {
+        const db = await createKysely(this.provider, this.options.connectionUrl);
+        try {
+            await this.ensureMigrationTable(db);
+            const failure = (await this.readFailures(db)).find((f) => f.name === name);
+            if (!failure) {
+                throw new MigrationError(
+                    MigrationErrorReason.INVALID_STATE,
+                    `Migration "${name}" is not recorded as failed, so there is nothing to roll back.`,
+                );
+            }
+            await this.clearFailure(db, name);
+        } finally {
+            await db.destroy();
+        }
+    }
+
+    /**
+     * Runs the pending migrations. When one fails on a provider whose deploys aren't
+     * transactional (MySQL, SQLite), the database may be left partially migrated, so the
+     * failure is recorded (and returned as `failed`); on PostgreSQL the whole run rolled back
+     * and a retry is safe.
+     */
+    private async migrateToLatest(db: Kysely<any>): Promise<MigrationResultSet & { failed?: string }> {
+        const result = await this.createMigrator(db).migrateToLatest();
+        const failed = result.error ? result.results?.find((r) => r.status === 'Error')?.migrationName : undefined;
+        if (!failed || this.traits.transactionalMigrations) {
+            return result;
+        }
+        // created on first use — only providers without transactional deploys ever need it
+        await db.schema
+            .createTable(MIGRATION_FAILURE_TABLE)
+            .ifNotExists()
+            .addColumn('name', 'varchar(255)', (col) => col.notNull().primaryKey())
+            .addColumn('failed_at', 'varchar(255)', (col) => col.notNull())
+            .addColumn('error', 'text')
+            .execute();
+        await db
+            .insertInto(MIGRATION_FAILURE_TABLE)
+            .values({
+                name: failed,
+                failed_at: (this.options.now?.() ?? new Date()).toISOString(),
+                error: (result.error instanceof Error ? result.error.message : String(result.error)).slice(0, 4000),
+            })
+            .execute();
+        return { ...result, failed };
+    }
+
+    /** Recorded, unresolved migration failures, oldest first. */
+    private async readFailures(db: Kysely<any>): Promise<FailureRow[]> {
+        if (!(await this.hasFailureTable(db))) {
+            return [];
+        }
+        return (await db
+            .selectFrom(MIGRATION_FAILURE_TABLE)
+            .select(['name', 'failed_at', 'error'])
+            .orderBy('failed_at')
+            .execute()) as FailureRow[];
+    }
+
+    private async clearFailure(db: Kysely<any>, name: string): Promise<void> {
+        if (await this.hasFailureTable(db)) {
+            await db.deleteFrom(MIGRATION_FAILURE_TABLE).where('name', '=', name).execute();
+        }
+    }
+
+    private async hasFailureTable(db: Kysely<any>): Promise<boolean> {
+        return (await db.introspection.getTables()).some((t) => t.name === MIGRATION_FAILURE_TABLE);
     }
 
     /**
@@ -540,7 +655,9 @@ let jiti: ReturnType<typeof createJiti> | undefined;
 function defaultImporter(): ModuleImporter {
     // works in both the CJS and ESM builds
     const fileUrl = typeof __filename !== 'undefined' ? __filename : import.meta.url;
-    jiti ??= createJiti(fileUrl);
+    // no module cache: a long-lived process must see a migration.ts edited between deploys
+    // (jiti's transpile cache is keyed by content, so it stays effective)
+    jiti ??= createJiti(fileUrl, { moduleCache: false });
     return { import: (id) => jiti!.import(id) };
 }
 
@@ -548,6 +665,15 @@ function migrationModifiedMessage(name: string): string {
     return (
         `Migration "${name}" was modified after it was applied (checksum mismatch). ` +
         `Revert the change to its migration.ts, or run "migrate reset" to rebuild the database from the current migrations.`
+    );
+}
+
+function migrationFailedMessage(failure: FailureRow): string {
+    return (
+        `Migration "${failure.name}" failed at ${failure.failed_at} and may have been partially applied` +
+        (failure.error ? `: ${failure.error}` : '.') +
+        `\nBring the database back to a consistent state, then run "migrate resolve --rolled-back ${failure.name}" ` +
+        `to retry it, or "migrate resolve --applied ${failure.name}" if you completed it by hand.`
     );
 }
 

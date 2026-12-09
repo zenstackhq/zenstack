@@ -81,6 +81,15 @@ export interface ProviderTraits {
      */
     joinTablePrimaryKey: boolean;
 
+    /**
+     * A deploy runs inside one transaction, so a migration failing part-way rolls back
+     * cleanly. Kysely's migrator only wraps one where its adapter declares transactional DDL —
+     * PostgreSQL. MySQL DDL auto-commits; SQLite could, but Kysely's adapter doesn't declare
+     * it (and generated table rebuilds toggle `PRAGMA foreign_keys`, a no-op inside a
+     * transaction). Without it, a failed migration may leave the database partially migrated.
+     */
+    transactionalMigrations: boolean;
+
     /** `DROP TABLE` needs `CASCADE` to also drop dependent FK constraints. */
     dropTableCascade: boolean;
 
@@ -122,6 +131,7 @@ const TRAITS: Record<DataSourceProviderType, ProviderTraits> = {
         anonymousPrimaryKey: false,
         renamePkConstraintOnTableRename: false,
         joinTablePrimaryKey: false,
+        transactionalMigrations: false,
         dropTableCascade: false,
         fkToggle: { off: 'PRAGMA foreign_keys = OFF', on: 'PRAGMA foreign_keys = ON' },
         maxIdentifierLength: Number.POSITIVE_INFINITY,
@@ -152,6 +162,7 @@ const TRAITS: Record<DataSourceProviderType, ProviderTraits> = {
         anonymousPrimaryKey: false,
         renamePkConstraintOnTableRename: true,
         joinTablePrimaryKey: true,
+        transactionalMigrations: true,
         dropTableCascade: true,
         maxIdentifierLength: 63,
     },
@@ -181,6 +192,7 @@ const TRAITS: Record<DataSourceProviderType, ProviderTraits> = {
         anonymousPrimaryKey: true,
         renamePkConstraintOnTableRename: false,
         joinTablePrimaryKey: false,
+        transactionalMigrations: false,
         dropTableCascade: false,
         fkToggle: { off: 'SET FOREIGN_KEY_CHECKS = 0', on: 'SET FOREIGN_KEY_CHECKS = 1' },
         maxIdentifierLength: 64,

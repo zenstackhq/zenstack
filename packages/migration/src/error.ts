@@ -23,6 +23,11 @@ export enum MigrationErrorReason {
     INVALID_MIGRATION = 'invalid-migration',
 
     /**
+     * A migration failed part-way in an earlier run and hasn't been resolved yet.
+     */
+    MIGRATION_FAILED = 'migration-failed',
+
+    /**
      * The requested operation is not valid in the current migration state.
      */
     INVALID_STATE = 'invalid-state',

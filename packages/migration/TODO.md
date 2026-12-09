@@ -116,10 +116,15 @@ We rely on Kysely's migrator (name-only tracking). Missing vs Prisma's `_prisma_
       back cleanly on pg/sqlite (SQLite FK pragmas are toggled outside the transaction,
       where they're not a no-op). MySQL DDL auto-commits each statement, so partial
       application remains possible there (re-running push self-heals)
-- [ ] Failed-migration state — Kysely only records on success, so a mid-failure migration is
-      retried on the next run (possibly on a partially-applied DB). Prisma records
-      `finished_at = NULL` and blocks until resolved. Needs failed-state tracking + a
-      `resolve --rolled-back` / recovery path
+- [x] Failed-migration state — only PostgreSQL deploys are transactional (Kysely wraps a deploy
+      in one transaction only where its adapter declares transactional DDL; MySQL DDL
+      auto-commits, and Kysely's SQLite adapter runs migrations outside a transaction). On MySQL
+      and SQLite a migration that fails part-way is recorded in `zenstack_migration_failure`
+      (created on first use); `deploy` then refuses (`MIGRATION_FAILED`) until it's resolved with
+      `resolve --rolled-back` (clears the record; the next deploy retries) or `--applied`. `status`
+      reports it as `failed`. On PostgreSQL the run rolled back, so a retry is safe and nothing is
+      recorded. (Also fixed: the default jiti importer cached modules, so a long-lived process
+      re-ran a stale `migration.ts` after it was edited.)
 - [ ] Drift detection in `migrate dev` (DB no longer matches recorded history → warn / offer reset)
 - [ ] Shadow-database validation (optional — verify the full history replays cleanly from scratch;
       not needed for diffing since snapshots are our recorded state)
@@ -140,7 +145,8 @@ We rely on Kysely's migrator (name-only tracking). Missing vs Prisma's `_prisma_
 - [ ] `migrate diff` (from/to schema|db|migrations|empty → SQL or summary) — previews, CI checks, squashing
 - [ ] Tie `db pull` to the engine so a pulled schema round-trips to a no-op baseline (emit the
       `map:` annotations for non-convention constraint/index names — the "residual" case)
-- [ ] `resolve --rolled-back` (currently `--applied` only; roll-forward model by design — decide/doc)
+- [x] `resolve --rolled-back` — clears a recorded failure so the next deploy retries the
+      migration (see failed-migration state, §2)
 - [ ] First-class squash/consolidate flow (we have `baseline`, not squash)
 
 ## 5. Provider coverage & misc
