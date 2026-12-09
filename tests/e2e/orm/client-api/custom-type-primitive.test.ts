@@ -214,16 +214,23 @@ describe('Custom type primitive tests', () => {
     });
 
     it('rejects Json null sentinels for optional primitive type defs', async () => {
-        await expect(client.user.create({ data: { name: 'test', age: DbNull as any } })).toBeRejectedByValidation();
-        await expect(client.user.create({ data: { name: 'test', age: JsonNull as any } })).toBeRejectedByValidation();
+        // @ts-expect-error Type 'DbNullClass' is not assignable to type 'number'.
+        await expect(client.user.create({ data: { name: 'test', age: DbNull } })).toBeRejectedByValidation();
+        // @ts-expect-error Type 'JsonNullClass' is not assignable to type 'number'.
+        await expect(client.user.create({ data: { name: 'test', age: JsonNull } })).toBeRejectedByValidation();
 
         const user = await client.user.create({ data: { name: 'test' } });
+
         await expect(
-            client.user.update({ where: { id: user.id }, data: { age: DbNull as any } }),
+            // @ts-expect-error Type 'DbNullClass' is not assignable to type 'number'.
+            client.user.update({ where: { id: user.id }, data: { age: DbNull } }),
         ).toBeRejectedByValidation();
+
         await expect(
-            client.user.update({ where: { id: user.id }, data: { age: JsonNull as any } }),
+            // @ts-expect-error Type 'JsonNullClass' is not assignable to type 'number'.
+            client.user.update({ where: { id: user.id }, data: { age: JsonNull } }),
         ).toBeRejectedByValidation();
+
         await expect(client.user.update({ where: { id: user.id }, data: { age: null } })).resolves.toMatchObject({
             age: null,
         });
