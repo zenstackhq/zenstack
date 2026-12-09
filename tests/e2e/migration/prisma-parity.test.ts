@@ -1,6 +1,8 @@
 import { execSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { buildSnapshot, diffForPush, introspectCurrentState } from '@zenstackhq/migration';
+import type { SchemaDef } from '@zenstackhq/schema';
 import { describe, expect, it } from 'vitest';
 import { compile, createTestDb, currentProvider, runFlow, type Provider, type TestDb } from './support/harness';
 import { introspectPhysicalSchema } from './support/physical-schema';
@@ -36,7 +38,7 @@ interface ParityCase {
     /** Restrict to providers where the schema is expressible in both engines. */
     providers?: Provider[];
 
-    /** Flows to verify (defaults to both). Evolution cases are dev-only — `db push` is name-based. */
+    /** Flows to verify (defaults to both). Evolution cases are dev-only. */
     flows?: ('push' | 'dev')[];
 }
 
@@ -334,6 +336,13 @@ async function buildPrismaReference(schemaBody: string): Promise<TestDb> {
     return db;
 }
 
+/** What `db push` would still change to bring the database in line with `schema`. */
+async function pendingPushChanges(db: TestDb, schema: SchemaDef) {
+    const current = await introspectCurrentState(db.url, provider);
+    const { changes, blocked } = diffForPush(current, buildSnapshot(schema), false);
+    return [...changes.map((c) => JSON.stringify(c)), ...blocked];
+}
+
 describe(`prisma physical-schema parity (${provider})`, () => {
     for (const c of CASES) {
         const applicable = !c.providers || c.providers.includes(provider);
@@ -344,12 +353,17 @@ describe(`prisma physical-schema parity (${provider})`, () => {
                     let ref: TestDb | undefined;
                     try {
                         const from = c.from ? await compile(c.from, provider) : undefined;
-                        await runFlow(ours, flow, from, await compile(c.schema, provider));
+                        const schema = await compile(c.schema, provider);
+                        await runFlow(ours, flow, from, schema);
                         ref = await buildPrismaReference(c.schema);
 
                         const ourSchema = await introspectPhysicalSchema(ours);
                         const refSchema = await introspectPhysicalSchema(ref);
                         expect(ourSchema).toEqual(refSchema);
+
+                        // a database already in sync — ours, or one Prisma built — pushes as a no-op
+                        expect(await pendingPushChanges(ours, schema)).toEqual([]);
+                        expect(await pendingPushChanges(ref, schema)).toEqual([]);
                     } finally {
                         await ours.cleanup();
                         await ref?.cleanup();

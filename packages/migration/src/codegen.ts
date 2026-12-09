@@ -248,7 +248,8 @@ class MigrationCodeGenerator {
         const alter = (op: string) =>
             `    await db.schema.alterTable('${table.name}').alterColumn('${to.name}', (col) => ${op}).execute();`;
 
-        if (sqlTypeText(this.provider, from, this.snapshot) !== sqlTypeText(this.provider, to, this.snapshot)) {
+        const fromType = change.fromType ?? sqlTypeText(this.provider, from, this.snapshot);
+        if (fromType !== sqlTypeText(this.provider, to, this.snapshot)) {
             stmts.push(alter(`col.setDataType(${emitColumnType(this.provider, to, this.snapshot)})`));
         }
         if (from.nullable !== to.nullable) {

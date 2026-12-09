@@ -103,8 +103,9 @@ export interface GenerateResult {
  */
 export interface PushOptions {
     /**
-     * Allow applying data-loss changes (dropping tables/columns). When not set, a push
-     * containing destructive changes is aborted before applying anything.
+     * Allow applying data-loss changes (dropping tables/columns, lossy column type changes,
+     * enum value removals). When not set, a push containing destructive changes is aborted
+     * before applying anything.
      */
     acceptDataLoss?: boolean;
 
@@ -119,7 +120,7 @@ export interface PushResult {
     /** Changes that were applied. */
     applied: SchemaChange[];
 
-    /** Descriptions of data-loss changes that were applied. */
+    /** Descriptions of the data-loss changes that were applied (e.g. `dropped column "User.age"`). */
     dataLoss: string[];
 
     /** Descriptions of data-loss changes that blocked the push (when data loss was not accepted). */

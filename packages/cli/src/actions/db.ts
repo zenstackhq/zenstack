@@ -149,7 +149,7 @@ async function runPushNative(options: PushOptions) {
     }
 
     for (const item of result.dataLoss) {
-        logWarning(`  dropped ${item}`);
+        logWarning(`  - ${item}`);
     }
     if (unsupported.length > 0) {
         logWarning('\nSome changes could not be applied automatically and need a manual migration:');

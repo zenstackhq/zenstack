@@ -33,8 +33,10 @@ export type SchemaChange =
     | { kind: 'drop-column'; table: TableSnapshot; column: ColumnSnapshot }
     // A column (field) rename — preserves the column and its data. `column` is the new def.
     | { kind: 'rename-column'; table: TableSnapshot; from: string; column: ColumnSnapshot }
-    // An in-place column change (type / nullability / default). `to` is the new def.
-    | { kind: 'alter-column'; table: TableSnapshot; from: ColumnSnapshot; to: ColumnSnapshot }
+    // An in-place column change (type / nullability / default). `to` is the new def. `fromType`
+    // is the live column's SQL type when the "before" state was read off the database (`db
+    // push`) rather than a snapshot — set only when the type changed.
+    | { kind: 'alter-column'; table: TableSnapshot; from: ColumnSnapshot; to: ColumnSnapshot; fromType?: string }
     | { kind: 'create-index'; table: TableSnapshot; index: IndexSnapshot }
     | { kind: 'drop-index'; table: TableSnapshot; index: IndexSnapshot }
     // An index whose definition (columns, uniqueness) is unchanged but whose name changed — e.g.

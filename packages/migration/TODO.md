@@ -87,12 +87,16 @@ Ordered by impact. Checkboxes are open items.
       `AUTOINCREMENT` Prisma always emits. Known unexpressible gap: MySQL Boolean native type
       (ZModel only accepts `@db.Boolean`, Prisma only `@db.TinyInt(1)`); `@db.Citext` excluded
       (needs the citext extension).
-- [ ] `db push` alter detection — `diffForPush` still diffs by name only, so `db push`
-      misses type/nullability/default changes. Prisma's `db push` handles these;
-      `migrate dev`/`deploy` do handle them. The groundwork now exists: push shares the
-      deep introspection that powers `db pull` (`src/introspect/`, moved from the CLI), so
-      the remaining work is mapping `IntrospectedSchema` columns back into snapshot terms
-      and widening `diffForPush` (or replacing it with `diffSnapshots`).
+- [x] `db push` alter detection — columns present on both sides are compared against the live
+      database (`src/live-column.ts`) for type, nullability and default changes, lowered to
+      `alter-column` (with the live type as `fromType`) on pg/MySQL or a table rebuild on
+      SQLite. pg enum values are reconciled too (append in place, recreate on removal/reorder).
+      Comparison is conservative — introspection is lossy (no pg decimal scale, no MySQL
+      `unsigned`), so an aspect only one side can express counts as unchanged; the parity suite
+      asserts a re-push is a no-op against both our and Prisma-built databases. Lossy changes
+      (type changes other than varchar/char widening or enum appends, enum value removals) are
+      data loss and need `--accept-data-loss`, like drops. Not covered: auto-increment and array
+      changes, and FK action changes on existing FKs (still diffed by columns only).
 
 Already automated: add/drop table, column, index, relation; **rename** table/column/enum (via
 the resolver — better than Prisma's drop+create).

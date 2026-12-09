@@ -1,9 +1,10 @@
 import type { DataSourceProviderType } from '@zenstackhq/schema';
 import { isBookkeepingTable, joinTableUniqueIndexName } from './conventions';
-import { introspect } from './introspect';
+import { introspect, type IntrospectedTable } from './introspect';
+import { diffLiveColumn, type LiveColumn } from './live-column';
 import { providerTraits } from './provider-traits';
 import type { SchemaChange } from './diff';
-import type { ColumnSnapshot, Snapshot, TableSnapshot } from './types';
+import type { ColumnSnapshot, EnumSnapshot, Snapshot, TableSnapshot } from './types';
 
 /** A live foreign-key constraint. */
 export interface FkInfo {
@@ -33,8 +34,11 @@ export interface CurrentDbState {
     /** Table name -> live foreign keys (MySQL only — used to drop FKs before their columns). */
     foreignKeys: Map<string, FkInfo[]>;
 
-    /** Existing enum type names (PostgreSQL only). */
-    enums: Set<string>;
+    /** Table name -> column name -> live column definition. */
+    columns: Map<string, Map<string, LiveColumn>>;
+
+    /** Existing enum types and their values, in order (PostgreSQL only). */
+    enums: Map<string, string[]>;
 }
 
 /** The (columns -> target) identity of a foreign key, ignoring its name. */
@@ -70,9 +74,12 @@ export async function introspectCurrentState(
     });
 
     const tables = new Map<string, Set<string>>();
+    const columns = new Map<string, Map<string, LiveColumn>>();
     const indexes = new Map<string, Set<string>>();
     const constrainedColumns = new Map<string, Set<string>>();
     const foreignKeys = new Map<string, FkInfo[]>();
+
+    const enumValues = new Map(introspected.enums.map((e) => [e.enum_type, e.values]));
 
     for (const table of introspected.tables) {
         // ignore views and migration-tooling bookkeeping tables
@@ -80,6 +87,7 @@ export async function introspectCurrentState(
             continue;
         }
         tables.set(table.name, new Set(table.columns.map((c) => c.name)));
+        columns.set(table.name, new Map(table.columns.map((c) => [c.name, liveColumn(provider, c, enumValues)])));
         indexes.set(table.name, new Set(table.indexes.filter((i) => !i.primary).map((i) => i.name)));
 
         if (provider === 'sqlite') {
@@ -118,26 +126,79 @@ export async function introspectCurrentState(
         }
     }
 
-    const enums = new Set(introspected.enums.map((e) => e.enum_type));
+    const enums = provider === 'postgresql' ? enumValues : new Map<string, string[]>();
+    return { tables, columns, indexes, constrainedColumns, foreignKeys, enums };
+}
 
-    return { tables, indexes, constrainedColumns, foreignKeys, enums };
+/**
+ * Reduces an introspected column to a {@link LiveColumn}. PostgreSQL reports arrays as the
+ * element type prefixed with `_` (and enum arrays without the `enum` marker); MySQL reports
+ * an enum's values under a synthetic per-column enum name.
+ */
+function liveColumn(
+    provider: DataSourceProviderType,
+    column: IntrospectedTable['columns'][number],
+    enumValues: Map<string, string[]>,
+): LiveColumn {
+    let datatype = column.datatype;
+    let datatypeName = column.datatype_name;
+    let array = false;
+    if (provider === 'postgresql' && datatype.startsWith('_')) {
+        array = true;
+        datatype = datatype.slice(1);
+        if (enumValues.has(datatype)) {
+            datatypeName = datatype;
+            datatype = 'enum';
+        }
+    }
+    return {
+        name: column.name,
+        datatype,
+        datatypeName,
+        array,
+        length: column.length,
+        precision: column.precision,
+        nullable: column.nullable,
+        default: column.default,
+        enumValues: datatype === 'enum' && datatypeName ? enumValues.get(datatypeName) : undefined,
+    };
 }
 
 /**
  * Computes the changes needed to reconcile the live database ({@link CurrentDbState}) to
- * the desired schema. This is a name-based diff (structure add/remove) — it does not
- * detect column type or nullability changes.
+ * the desired schema: tables, columns, indexes and foreign keys are matched by name, and
+ * columns present on both sides are compared for type, nullability and default changes
+ * (see {@link diffLiveColumn}). Enum values are reconciled on PostgreSQL.
+ *
+ * A change that can lose data — a dropped table/column, a column type change, an enum value
+ * removal — is only included when `acceptDataLoss` is set; otherwise it's reported in
+ * `blocked`.
  */
 export function diffForPush(current: CurrentDbState, desired: Snapshot, acceptDataLoss: boolean): PushDiff {
     const changes: SchemaChange[] = [];
     const dataLoss: string[] = [];
     const blocked: string[] = [];
 
-    // create missing enums (PostgreSQL)
-    for (const [name, enumDef] of Object.entries(desired.enums)) {
-        if (!current.enums.has(name)) {
-            changes.push({ kind: 'create-enum', enum: enumDef });
+    // risky changes are applied only with consent; `apply` runs when they're accepted
+    const guard = (risks: Array<{ applied: string; blocked: string }>, apply: () => void) => {
+        if (risks.length > 0 && !acceptDataLoss) {
+            blocked.push(...risks.map((r) => r.blocked));
+            return;
         }
+        dataLoss.push(...risks.map((r) => r.applied));
+        apply();
+    };
+
+    // create missing enums and reconcile the values of existing ones (PostgreSQL)
+    for (const [name, enumDef] of Object.entries(desired.enums)) {
+        const liveValues = current.enums.get(name);
+        if (!liveValues) {
+            if (providerTraits(desired.provider).enumStrategy === 'native') {
+                changes.push({ kind: 'create-enum', enum: enumDef });
+            }
+            continue;
+        }
+        changes.push(...diffLiveEnum(current, desired, enumDef, liveValues, guard));
     }
 
     // create/alter tables, in FK-dependency order
@@ -148,25 +209,42 @@ export function diffForPush(current: CurrentDbState, desired: Snapshot, acceptDa
             continue;
         }
 
-        // SQLite: dropping a column that participates in a foreign key or an index requires
-        // a table rebuild (its native DROP COLUMN refuses such columns)
+        // columns present on both sides whose type/nullability/default changed
+        const liveColumns = current.columns.get(table.name) ?? new Map<string, LiveColumn>();
+        const altered = Object.values(table.columns).flatMap((column) => {
+            const live = liveColumns.get(column.name);
+            if (!live) {
+                return [];
+            }
+            const diff = diffLiveColumn(desired.provider, live, column, desired);
+            return diff.type || diff.nullable || diff.default ? [{ column, live, diff }] : [];
+        });
+        const typeChangeRisk = ({ column, live, diff }: (typeof altered)[number]) =>
+            diff.type && !isSafeTypeChange(live, column, desired)
+                ? [
+                      {
+                          applied: `changed the type of column "${table.name}.${column.name}" (was ${diff.liveType})`,
+                          blocked: `column "${table.name}.${column.name}" would change type from ${diff.liveType} (existing values may be lost or fail to convert)`,
+                      },
+                  ]
+                : [];
+
+        // SQLite can't alter columns in place, and its native DROP COLUMN refuses a column that
+        // participates in a foreign key or an index — either way the table is rebuilt
         if (providerTraits(desired.provider).rebuildTableForAlters) {
             const constrained = current.constrainedColumns.get(table.name) ?? new Set<string>();
             const droppedColumns = [...currentColumns].filter((c) => !table.columns[c]);
-            if (droppedColumns.some((c) => constrained.has(c))) {
-                if (acceptDataLoss) {
+            if (altered.length > 0 || droppedColumns.some((c) => constrained.has(c))) {
+                const risks = [
+                    ...droppedColumns.map((c) => dropRisk(`column "${table.name}.${c}"`)),
+                    ...altered.flatMap(typeChangeRisk),
+                ];
+                guard(risks, () => {
                     const copyColumns = Object.keys(table.columns)
                         .filter((c) => currentColumns.has(c))
                         .map((c) => ({ target: c, source: c }));
                     changes.push({ kind: 'rebuild-table', table, copyColumns });
-                    for (const c of droppedColumns) {
-                        dataLoss.push(`column "${table.name}.${c}"`);
-                    }
-                } else {
-                    for (const c of droppedColumns) {
-                        blocked.push(`column "${table.name}.${c}" would be dropped`);
-                    }
-                }
+                });
                 continue; // the rebuild handles all column/index changes for this table
             }
         }
@@ -204,6 +282,24 @@ export function diffForPush(current: CurrentDbState, desired: Snapshot, acceptDa
             }
         }
 
+        for (const entry of altered) {
+            const { column, live, diff } = entry;
+            guard(typeChangeRisk(entry), () =>
+                changes.push({
+                    kind: 'alter-column',
+                    table,
+                    // the live state, restated in snapshot terms for the aspects that changed
+                    from: {
+                        ...column,
+                        nullable: live.nullable,
+                        default: diff.default ? diff.liveDefault : column.default,
+                    },
+                    to: column,
+                    fromType: diff.type ? diff.liveType : undefined,
+                }),
+            );
+        }
+
         for (const [columnName, column] of Object.entries(table.columns)) {
             if (!currentColumns.has(columnName)) {
                 // a single-column FK is added inline on pg/sqlite; MySQL adds it separately below
@@ -215,13 +311,9 @@ export function diffForPush(current: CurrentDbState, desired: Snapshot, acceptDa
         }
         for (const columnName of currentColumns) {
             if (!table.columns[columnName]) {
-                const description = `column "${table.name}.${columnName}"`;
-                if (acceptDataLoss) {
-                    changes.push({ kind: 'drop-column', table, column: placeholderColumn(columnName) });
-                    dataLoss.push(description);
-                } else {
-                    blocked.push(`${description} would be dropped`);
-                }
+                guard([dropRisk(`column "${table.name}.${columnName}"`)], () =>
+                    changes.push({ kind: 'drop-column', table, column: placeholderColumn(columnName) }),
+                );
             }
         }
         // create missing indexes once their columns exist (index changes are not data-destructive)
@@ -247,17 +339,93 @@ export function diffForPush(current: CurrentDbState, desired: Snapshot, acceptDa
     const desiredNames = new Set(dropOrder.map((t) => t.name));
     for (const name of current.tables.keys()) {
         if (!desiredNames.has(name)) {
-            const description = `table "${name}"`;
-            if (acceptDataLoss) {
-                changes.push({ kind: 'drop-table', table: placeholderTable(name) });
-                dataLoss.push(description);
-            } else {
-                blocked.push(`${description} would be dropped`);
-            }
+            guard([dropRisk(`table "${name}"`)], () =>
+                changes.push({ kind: 'drop-table', table: placeholderTable(name) }),
+            );
         }
     }
 
     return { changes, dataLoss, blocked };
+}
+
+type Guard = (risks: Array<{ applied: string; blocked: string }>, apply: () => void) => void;
+
+function dropRisk(description: string) {
+    return { applied: `dropped ${description}`, blocked: `${description} would be dropped` };
+}
+
+/**
+ * A type change that can't lose data: widening a character type's length, or (MySQL's inline
+ * enums) only appending enum values.
+ */
+function isSafeTypeChange(live: LiveColumn, column: ColumnSnapshot, desired: Snapshot): boolean {
+    if (column.isEnum && live.enumValues) {
+        const values = desired.enums[column.type]?.values ?? [];
+        return live.enumValues.every((v) => values.includes(v));
+    }
+    const length = column.nativeType?.args[0];
+    return (
+        ['varchar', 'char', 'bpchar'].includes(live.datatype.toLowerCase()) &&
+        ['VarChar', 'Char'].includes(column.nativeType?.name ?? '') &&
+        typeof length === 'number' &&
+        live.length !== null &&
+        length >= live.length
+    );
+}
+
+/**
+ * Reconciles a live PostgreSQL enum with its desired values: appended values are added in
+ * place; a removal or reorder recreates the type (casting the using columns over), which
+ * fails if rows still use a removed value — so it counts as data loss.
+ */
+function diffLiveEnum(
+    current: CurrentDbState,
+    desired: Snapshot,
+    enumDef: EnumSnapshot,
+    liveValues: string[],
+    guard: Guard,
+): SchemaChange[] {
+    if (liveValues.length === enumDef.values.length && liveValues.every((v, i) => v === enumDef.values[i])) {
+        return [];
+    }
+    const appended = enumDef.values.length > liveValues.length && liveValues.every((v, i) => v === enumDef.values[i]);
+    if (appended) {
+        return [{ kind: 'alter-enum-add-values', enum: enumDef, added: enumDef.values.slice(liveValues.length) }];
+    }
+
+    // the using columns as they exist in the database now
+    const columns: Array<{ table: string; column: ColumnSnapshot }> = [];
+    for (const [table, liveColumns] of current.columns) {
+        for (const live of liveColumns.values()) {
+            if (live.datatype === 'enum' && live.datatypeName === enumDef.name) {
+                const desiredColumn = desired.tables[table]?.columns[live.name];
+                columns.push({
+                    table,
+                    column: {
+                        ...(desiredColumn ?? placeholderColumn(live.name)),
+                        name: live.name,
+                        array: live.array,
+                        // a default must be dropped before the cast; restore only the desired one
+                        default: live.default === null ? undefined : desiredColumn?.default,
+                    },
+                });
+            }
+        }
+    }
+
+    const removed = liveValues.filter((v) => !enumDef.values.includes(v));
+    const risks =
+        removed.length > 0
+            ? [
+                  {
+                      applied: `removed values [${removed.join(', ')}] from enum "${enumDef.name}"`,
+                      blocked: `values [${removed.join(', ')}] would be removed from enum "${enumDef.name}"`,
+                  },
+              ]
+            : [];
+    const changes: SchemaChange[] = [];
+    guard(risks, () => changes.push({ kind: 'recreate-enum', enum: enumDef, columns }));
+    return changes;
 }
 
 /** Orders tables so a table's foreign-key targets come before it. */
