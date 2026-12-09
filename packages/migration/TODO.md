@@ -154,8 +154,14 @@ We rely on Kysely's migrator (name-only tracking). Missing vs Prisma's `_prisma_
       table/column, sqlite rebuild drops, enum value removals), filtered data-aware against the
       live DB (fail-safe: kept on probe errors), gated by a `confirmDataLoss` hook — interactive
       y/N in `migrate dev`, abort in non-TTY, printed-only with `--create-only`.
-- [ ] Detect "add required column to a non-empty table" — currently emits `.notNull()` and fails
-      at apply time; Prisma warns it needs a default
+- [x] Detect "add required column to a non-empty table" — `dataLossWarnings` now also flags a
+      required column added without a DB-level default (incl. one new to a SQLite rebuild), and an
+      optional column made required (`nulls` probe: only when it holds NULLs). Probed against
+      live data like the other risks, so an empty table doesn't ask; otherwise they go through
+      the same confirmation (abort in non-TTY, printed with `--create-only` so the backfill can be
+      written into the migration). The message is provider-aware: MySQL silently fills `''`/`0`
+      (and fails for types without a zero value, e.g. `datetime`). Also fixed: a SQLite rebuild
+      of a _renamed_ table skipped its dropped-column warnings.
 
 ## 4. CLI command parity
 

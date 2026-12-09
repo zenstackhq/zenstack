@@ -125,7 +125,7 @@ async function runDev(options: DevOptions) {
             throw new CliError('Migration aborted. No migration was created and nothing was applied.');
         }
         throw new CliError(
-            'Destructive changes detected and confirmation is unavailable in a non-interactive session. ' +
+            'Destructive or failing changes detected and confirmation is unavailable in a non-interactive session. ' +
                 'Re-run in an interactive terminal to confirm, or use --create-only to author the migration and review it before applying.',
         );
     }
@@ -176,7 +176,7 @@ async function checkDrift(engine: MigrationEngine) {
 }
 
 function printDataLossWarnings(warnings: string[]) {
-    logWarning('\n⚠️  Destructive changes detected:');
+    logWarning('\n⚠️  Destructive or failing changes detected:');
     for (const warning of warnings) {
         logWarning(`  - ${warning}`);
     }

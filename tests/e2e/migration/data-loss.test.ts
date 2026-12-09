@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { compile, currentProvider, type Provider } from './support/harness';
+import { compile, createTestDb, currentProvider, seedRows, type Provider, type TestDb } from './support/harness';
 
 const ID = 'id Int @id @default(autoincrement())';
 const provider: Provider = currentProvider();
@@ -42,6 +42,36 @@ describe(`data-loss warnings (${provider})`, () => {
     it('does not warn on additive changes', async () => {
         const { risks } = await warningsFor(`model User { ${ID} }`, `model User { ${ID}  name String? }`);
         expect(risks).toEqual([]);
+    });
+
+    it('warns on a required column added without a default', async () => {
+        const { risks } = await warningsFor(`model User { ${ID} }`, `model User { ${ID}  name String }`);
+        expect(risks).toEqual([
+            expect.objectContaining({
+                table: 'User',
+                message: expect.stringContaining('required column "User.name" is added without a default'),
+            }),
+        ]);
+    });
+
+    it('does not warn on a required column that existing rows can be filled for', async () => {
+        const { risks } = await warningsFor(
+            `model User { ${ID} }`,
+            `model User { ${ID}  name String @default("x")  createdAt DateTime @default(now())  bio String? }`,
+        );
+        expect(risks).toEqual([]);
+    });
+
+    it('warns when an optional column becomes required', async () => {
+        const { risks } = await warningsFor(`model User { ${ID}  name String? }`, `model User { ${ID}  name String }`);
+        expect(risks).toEqual([
+            expect.objectContaining({
+                table: 'User',
+                column: 'name',
+                nulls: true,
+                message: expect.stringContaining('column "User.name" becomes required, but it holds NULLs'),
+            }),
+        ]);
     });
 
     it('does not warn when only an unused enum is dropped', async () => {
@@ -229,5 +259,54 @@ describe('data-loss confirmation (engine, sqlite)', () => {
         expect(result.created).toBe(true);
         expect(result.aborted).toBeFalsy();
         expect(migrationFolders()).toHaveLength(1);
+    });
+});
+
+describe(`required-column warnings against live data (${provider})`, () => {
+    function makeEngine(db: TestDb, schema: SchemaDef, second: number, confirm?: (w: string[]) => boolean) {
+        return new MigrationEngine({
+            schema,
+            migrationsDir: path.join(db.workDir, 'migrations'),
+            connectionUrl: db.url,
+            confirmDataLoss: confirm,
+            now: () => new Date(Date.UTC(2026, 0, 1, 0, 0, second)),
+        });
+    }
+
+    /** Applies `from`, seeds, then generates `to` with a confirmation hook; returns what it was asked. */
+    async function askedFor(from: string, to: string, seed?: (db: TestDb) => Promise<void>) {
+        const db = await createTestDb(provider);
+        try {
+            const v1 = await compile(from, provider);
+            await makeEngine(db, v1, 0).generate('init');
+            expect((await makeEngine(db, v1, 0).deploy()).error).toBeUndefined();
+            await seed?.(db);
+            let asked: string[] = [];
+            await makeEngine(db, await compile(to, provider), 1, (warnings) => {
+                asked = warnings;
+                return false;
+            }).generate('change');
+            return asked;
+        } finally {
+            await db.cleanup();
+        }
+    }
+
+    it('asks when the table has rows, not when it is empty', async () => {
+        const from = `model User { ${ID}  email String }`;
+        const to = `model User { ${ID}  email String  name String }`;
+        expect(await askedFor(from, to)).toEqual([]);
+        expect(await askedFor(from, to, (db) => seedRows(db, 'User', [{ email: 'a' }]))).toEqual([
+            expect.stringContaining('required column "User.name" is added without a default'),
+        ]);
+    });
+
+    it('asks when a column made required holds NULLs, not when it holds none', async () => {
+        const from = `model User { ${ID}  name String? }`;
+        const to = `model User { ${ID}  name String }`;
+        expect(await askedFor(from, to, (db) => seedRows(db, 'User', [{ name: 'Alice' }]))).toEqual([]);
+        expect(await askedFor(from, to, (db) => seedRows(db, 'User', [{ name: null }]))).toEqual([
+            expect.stringContaining('column "User.name" becomes required, but it holds NULLs'),
+        ]);
     });
 });

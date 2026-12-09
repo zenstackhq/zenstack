@@ -37,7 +37,7 @@ export function createInteractiveDataLossConfirmer(): ConfirmDataLossCallback | 
         return undefined;
     }
     return (warnings) => {
-        logWarning('\n⚠️  Destructive changes detected:');
+        logWarning('\n⚠️  Destructive or failing changes detected:');
         for (const warning of warnings) {
             logWarning(`  - ${warning}`);
         }
