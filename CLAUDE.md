@@ -20,6 +20,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ### Testing
 
 - E2E tests are in `tests/e2e/` directory
+- Migration e2e tests (`tests/e2e/migration/`) can run on PostgreSQL without Docker via in-process PGlite: `pnpm test:migration:pglite` in `tests/e2e` (`TEST_PG_DRIVER=pglite`)
 - Regression tests for GitHub issues go in `tests/regression/test/` as `issue-{number}.test.ts`
 
 ### ZenStack CLI Commands

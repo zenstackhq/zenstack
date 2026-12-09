@@ -117,6 +117,10 @@ We rely on Kysely's migrator (name-only tracking). Missing vs Prisma's `_prisma_
       not needed for diffing since snapshots are our recorded state)
 - [ ] `migration_lock.toml` equivalent (provider guard — refuse if the provider changed)
 - [ ] Stronger locking on pg (advisory lock vs the current `zenstack_migration_lock` table lock)
+- [ ] `reset()` drops tables only — on pg, enum types survive, so re-applying a migration that
+      creates one is likely to fail (suspected from the code; `ported/workflow.test.ts`)
+- [ ] `resolveApplied()` records any name without checking the migration exists (Prisma refuses,
+      P3017; `ported/workflow.test.ts`)
 
 ## 3. Data-safety UX
 
@@ -125,7 +129,13 @@ We rely on Kysely's migrator (name-only tracking). Missing vs Prisma's `_prisma_
       live DB (fail-safe: kept on probe errors), gated by a `confirmDataLoss` hook — interactive
       y/N in `migrate dev`, abort in non-TTY, printed-only with `--create-only`.
 - [ ] Detect "add required column to a non-empty table" — currently emits `.notNull()` and fails
-      at apply time; Prisma warns it needs a default
+      at apply time; Prisma warns it needs a default. MySQL doesn't fail: it fills the column
+      with the type's implicit default (`''`, `0`, …), silently. `db push` hits this too,
+      including for a field rename, since push can't apply rename answers
+      (`scenarios.test.ts`, "rename a field with a rename answer keeps its values")
+- [ ] pg `alter-column` type change emits `ALTER COLUMN … TYPE` without `USING`, so casts pg
+      won't do implicitly (e.g. text → integer) fail at apply time (`scenarios.test.ts`,
+      "change a column type and nullability")
 
 ## 4. CLI command parity
 

@@ -1,9 +1,4 @@
-import { execSync } from 'node:child_process';
-import fs from 'node:fs';
-import path from 'node:path';
-import { describe, expect, it } from 'vitest';
-import { compile, createTestDb, currentProvider, runFlow, type Provider, type TestDb } from './support/harness';
-import { introspectPhysicalSchema } from './support/physical-schema';
+import { describeParityCases, type ParityCase } from './support/parity';
 
 /**
  * Verifies the engine's core compatibility claim: the physical database schema it produces
@@ -13,32 +8,13 @@ import { introspectPhysicalSchema } from './support/physical-schema';
  * Each case builds three fresh databases: one via our `db push`, one via our `migrate dev`
  * (generate + deploy), and a Prisma-built reference (`prisma db push`; Prisma's push and
  * migrate emit the same DDL for a given end state). All are deep-introspected with the same
- * normalizing introspector and compared structurally.
+ * normalizing introspector and compared structurally (see `support/parity.ts`).
  *
  * The schema bodies stay in the common subset of ZModel and Prisma schema language, so a
  * single source string drives both engines.
  */
 
-const provider: Provider = currentProvider();
-const PRISMA_BIN = path.resolve(process.cwd(), 'node_modules/.bin/prisma');
-
 const ID = 'id Int @id @default(autoincrement())';
-
-interface ParityCase {
-    name: string;
-
-    /** Shared ZModel/Prisma schema body (the desired end state). */
-    schema: string;
-
-    /** When set, the `dev` flow first migrates to this state, then evolves to `schema`. */
-    from?: string;
-
-    /** Restrict to providers where the schema is expressible in both engines. */
-    providers?: Provider[];
-
-    /** Flows to verify (defaults to both). Evolution cases are dev-only — `db push` is name-based. */
-    flows?: ('push' | 'dev')[];
-}
 
 const CASES: ParityCase[] = [
     {
@@ -320,42 +296,4 @@ const CASES: ParityCase[] = [
     },
 ];
 
-/** Builds the Prisma reference database by running `prisma db push` on a fresh database. */
-async function buildPrismaReference(schemaBody: string): Promise<TestDb> {
-    const db = await createTestDb(provider);
-    const schemaFile = path.join(db.workDir, 'schema.prisma');
-    const datasource = `datasource db {\n  provider = "${provider}"\n  url = env("DATABASE_URL")\n}\n\n`;
-    fs.writeFileSync(schemaFile, datasource + schemaBody);
-    execSync(`"${PRISMA_BIN}" db push --schema="${schemaFile}" --skip-generate`, {
-        // strip driver-specific query params (e.g. connectionLimit) Prisma doesn't accept
-        env: { ...process.env, DATABASE_URL: db.url.split('?')[0]! },
-        stdio: 'pipe',
-    });
-    return db;
-}
-
-describe(`prisma physical-schema parity (${provider})`, () => {
-    for (const c of CASES) {
-        const applicable = !c.providers || c.providers.includes(provider);
-        describe.runIf(applicable)(c.name, () => {
-            for (const flow of c.flows ?? (['push', 'dev'] as const)) {
-                it(flow, async () => {
-                    const ours = await createTestDb(provider);
-                    let ref: TestDb | undefined;
-                    try {
-                        const from = c.from ? await compile(c.from, provider) : undefined;
-                        await runFlow(ours, flow, from, await compile(c.schema, provider));
-                        ref = await buildPrismaReference(c.schema);
-
-                        const ourSchema = await introspectPhysicalSchema(ours);
-                        const refSchema = await introspectPhysicalSchema(ref);
-                        expect(ourSchema).toEqual(refSchema);
-                    } finally {
-                        await ours.cleanup();
-                        await ref?.cleanup();
-                    }
-                });
-            }
-        });
-    }
-});
+describeParityCases('prisma physical-schema parity', CASES);

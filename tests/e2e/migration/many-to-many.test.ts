@@ -1,11 +1,11 @@
 import { buildSnapshot, type RenameResolver } from '@zenstackhq/migration';
-import { createTestClient } from '@zenstackhq/testtools';
 import { sql } from 'kysely';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
     compile,
     createTestDb,
     currentProvider,
+    openOrmClient,
     readRows,
     runFlow,
     seedRows,
@@ -285,14 +285,22 @@ describe(`implicit many-to-many join tables (${provider})`, () => {
 
     describe('orm', () => {
         let client: any;
+        let close: (() => Promise<void>) | undefined;
 
         afterEach(async () => {
-            await client?.$disconnect();
+            await close?.();
+            close = undefined;
         });
 
+        /** Builds the schema with the migration engine (no Prisma push) and opens an ORM client. */
+        async function engineBuiltClient(body: string) {
+            const opened = await openOrmClient(await compile(body, provider));
+            close = opened.close;
+            return opened.client as any;
+        }
+
         it('reads and writes through an engine-created join table', async () => {
-            // the test client's schema is created by the migration engine (no Prisma push)
-            client = await createTestClient(
+            client = await engineBuiltClient(
                 `model Post {
                     ${ID}
                     title String
@@ -337,7 +345,7 @@ describe(`implicit many-to-many join tables (${provider})`, () => {
         });
 
         it('keeps the two directions of a self-relation apart', async () => {
-            client = await createTestClient(
+            client = await engineBuiltClient(
                 `model Person {
                     ${ID}
                     name      String

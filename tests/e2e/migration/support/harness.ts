@@ -9,7 +9,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Client as PgClient, Pool } from 'pg';
-import { MigrationEngine, type RenameResolver } from '@zenstackhq/migration';
+import { createDialect, MigrationEngine, type RenameResolver } from '@zenstackhq/migration';
+import { ZenStackClient, type ClientContract } from '@zenstackhq/orm';
+import { pgDriver, startPglite } from './pglite';
 
 export type Provider = 'sqlite' | 'postgresql' | 'mysql';
 
@@ -120,6 +122,23 @@ export async function createTestDb(provider: Provider, options?: { debug: boolea
                 const a = createMysqlPool(mysqlUrl());
                 await a.promise().query(`DROP DATABASE IF EXISTS \`${dbName}\``);
                 await a.promise().end();
+            },
+        };
+    }
+
+    if (pgDriver() === 'pglite') {
+        // a fresh in-process instance per test (see `./pglite`)
+        const pglite = await startPglite();
+        return {
+            provider,
+            workDir,
+            url: pglite.url,
+            baseDir: workDir,
+            introspect: () => introspectPostgres(pglite.url),
+            typecheck,
+            cleanup: async () => {
+                fs.rmSync(workDir, { recursive: true, force: true });
+                await pglite.stop();
             },
         };
     }
@@ -307,6 +326,31 @@ export async function withDb<T>(db: TestDb, fn: (k: Kysely<any>) => Promise<T>):
         return await fn(k);
     } finally {
         await k.destroy();
+    }
+}
+
+/**
+ * Builds `schema` in a fresh test database through the engine's `migrate dev` flow and opens a
+ * ZenStack ORM client on it. Call `close()` to disconnect and drop the database.
+ */
+export async function openOrmClient(
+    schema: SchemaDef,
+): Promise<{ client: ClientContract<SchemaDef>; db: TestDb; close(): Promise<void> }> {
+    const db = await createTestDb(schema.provider.type as Provider);
+    try {
+        await runMigrateDev(db, undefined, schema);
+        const client = new ZenStackClient(schema, { dialect: await createDialect(schema.provider.type, db.url) });
+        return {
+            client,
+            db,
+            close: async () => {
+                await client.$disconnect();
+                await db.cleanup();
+            },
+        };
+    } catch (err) {
+        await db.cleanup();
+        throw err;
     }
 }
 
