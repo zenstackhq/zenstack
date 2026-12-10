@@ -17,7 +17,7 @@ import type {
     TypeDefFieldIsArray,
     TypeDefFieldIsOptional,
 } from '@zenstackhq/schema';
-import type Decimal from 'decimal.js';
+import type { Decimal } from 'decimal.js';
 import type z from 'zod';
 
 /**

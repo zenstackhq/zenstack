@@ -1,6 +1,6 @@
 import { invariant } from '@zenstackhq/common-helpers';
 import type { BuiltinType, FieldDef, SchemaDef } from '@zenstackhq/schema';
-import Decimal from 'decimal.js';
+import { Decimal } from 'decimal.js';
 import type { AliasableExpression, TableExpression } from 'kysely';
 import {
     expressionBuilder,

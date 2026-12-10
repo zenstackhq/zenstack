@@ -7,7 +7,7 @@ import {
     type SchemaDef,
 } from '@zenstackhq/schema';
 import { ZodUtils } from '@zenstackhq/zod';
-import Decimal from 'decimal.js';
+import { Decimal } from 'decimal.js';
 import { match, P } from 'ts-pattern';
 import { z, ZodObject, ZodType } from 'zod';
 import { AnyNullClass, DbNullClass, JsonNullClass } from '../../common-types';
