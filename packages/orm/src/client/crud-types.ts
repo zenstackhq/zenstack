@@ -1792,7 +1792,12 @@ type IsTypedJsonField<
     Schema extends SchemaDef,
     Model extends GetModels<Schema>,
     Field extends GetModelFields<Schema, Model>,
-> = GetModelFieldType<Schema, Model, Field> extends GetTypeDefs<Schema> ? true : false;
+> =
+    GetModelFieldType<Schema, Model, Field> extends GetTypeDefs<Schema>
+        ? TypeDefIsPrimitive<Schema, GetModelFieldType<Schema, Model, Field>> extends true
+            ? false
+            : true
+        : false;
 
 type CreateFKPayload<Schema extends SchemaDef, Model extends GetModels<Schema>> = OptionalWrap<
     Schema,
