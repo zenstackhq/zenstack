@@ -24,7 +24,7 @@ model User {
 
         // read the stored value raw, since the query builder converts it back to the member name
         const q = db.$schema.provider.type === 'mysql' ? '`' : '"';
-        const rows = await db.$queryRawUnsafe<{ status: string }[]>(`SELECT ${q}status${q} FROM ${q}User${q}`);
+        const rows: { status: string }[] = await db.$queryRawUnsafe(`SELECT ${q}status${q} FROM ${q}User${q}`);
         expect(rows[0]!.status).toBe('draft');
 
         await expect(db.user.findUnique({ where: { id: 1 } })).resolves.toMatchObject({ status: 'DRAFT' });
