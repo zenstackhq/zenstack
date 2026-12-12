@@ -13,6 +13,7 @@ import { lowerCaseFirst } from '@zenstackhq/common-helpers';
 import type {
     AllModelOperations,
     ClientContract,
+    DerivedOperations,
     ExtQueryArgsBase,
     ExtResultBase,
     GetProcedure,
@@ -99,6 +100,7 @@ export type ProcedureOperations<Schema extends SchemaDef, Options extends QueryO
 /**
  * CRUD operations available on each model. Derived from the ORM's
  * {@link AllModelOperations}, then trimmed by the model's slicing options.
+ * Operations that are not available over HTTP, like `stream`, are excluded.
  *
  * The mapped type below uses `T[K]` directly (no `infer A` / `infer R`), which
  * preserves each method's per-call generics intact.
@@ -110,13 +112,11 @@ export type ModelOperations<
     ExtQueryArgs extends ExtQueryArgsBase = {},
     ExtResult extends ExtResultBase<Schema> = {},
 > = {
-    [K in keyof AllModelOperations<Schema, Model, Options, ExtQueryArgs, ExtResult> as K extends GetSlicedOperations<
-        Schema,
-        Model,
-        Options
-    >
-        ? K
-        : never]: AllModelOperations<Schema, Model, Options, ExtQueryArgs, ExtResult>[K];
+    [K in keyof AllModelOperations<Schema, Model, Options, ExtQueryArgs, ExtResult> as K extends keyof DerivedOperations
+        ? never
+        : K extends GetSlicedOperations<Schema, Model, Options>
+          ? K
+          : never]: AllModelOperations<Schema, Model, Options, ExtQueryArgs, ExtResult>[K];
 };
 
 /**
@@ -230,7 +230,9 @@ function buildModelOperations<Schema extends SchemaDef, Model extends GetModels<
         upsert: (args: any) => write('POST', 'upsert', args),
         delete: (args: any) => write('DELETE', 'delete', args),
         deleteMany: (args?: any) => write('DELETE', 'deleteMany', args),
-    } as ModelOperations<Schema, Model, any, any>;
+        // `ModelOperations` excludes ORM operations not available over HTTP (e.g. `stream`), but tsc can't
+        // resolve that for a generic schema
+    } as unknown as ModelOperations<Schema, Model, any, any>;
 }
 
 /**
