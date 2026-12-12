@@ -25,7 +25,9 @@ import type {
     AuthType,
     ClientConstructor,
     ClientContract,
+    DerivedOperations,
     ModelOperations,
+    StreamOptions,
     TransactionIsolationLevel,
 } from './contract';
 import { AggregateOperationHandler } from './crud/operations/aggregate';
@@ -905,6 +907,29 @@ function createModelCrudHandler(
         });
     };
 
+    const createStream = (args: unknown, options?: StreamOptions) => {
+        const chunkSize = options?.chunkSize;
+        if (chunkSize !== undefined && (!Number.isInteger(chunkSize) || chunkSize <= 0)) {
+            throw createConfigError('"chunkSize" must be a positive integer');
+        }
+
+        // `onQuery` plugin hooks wrap a promise of the full result and are not invoked for streams;
+        // `onKyselyQuery` hooks (e.g., access policies) are applied by the query executor
+        return (async function* () {
+            const shouldApplyExtResult = hasAnyExtResult;
+            const processedArgs = shouldApplyExtResult ? prepareArgsForExtResult(args, model, schema, plugins) : args;
+
+            const handler = new FindOperationHandler<any>(client, model, inputValidator);
+            for await (const row of handler.stream(processedArgs, chunkSize)) {
+                let result = resultProcessor.processResult(row, model, processedArgs);
+                if (result && shouldApplyExtResult) {
+                    result = applyExtResult(result, model, args, schema, plugins);
+                }
+                yield result;
+            }
+        })();
+    };
+
     // type parameters to operation handlers are explicitly specified to improve tsc performance
     const operations = {
         findUnique: (args: unknown) => {
@@ -958,6 +983,10 @@ function createModelCrudHandler(
                 true,
                 false,
             );
+        },
+
+        stream: (args: unknown, options?: StreamOptions) => {
+            return createStream(args, options);
         },
 
         create: (args: unknown) => {
@@ -1116,7 +1145,8 @@ function createModelCrudHandler(
         // If includedOperations is specified, remove operations not in the list
         if (includedOperations !== undefined) {
             for (const key of Object.keys(operations)) {
-                if (!includedOperations.includes(key as any)) {
+                // derived operations are handled below
+                if (!(key in DERIVED_OPERATIONS) && !includedOperations.includes(key as any)) {
                     delete (operations as any)[key];
                 }
             }
@@ -1126,6 +1156,13 @@ function createModelCrudHandler(
         if (excludedOperations && excludedOperations.length > 0) {
             for (const operation of excludedOperations) {
                 delete (operations as any)[operation];
+            }
+        }
+
+        // derived operations follow the operation they derive from
+        for (const [derived, base] of Object.entries(DERIVED_OPERATIONS)) {
+            if (!(base in operations)) {
+                delete (operations as any)[derived];
             }
         }
     }
@@ -1140,6 +1177,11 @@ function createModelCrudHandler(
 
     return operations as ModelOperations<any, any>;
 }
+
+// non-CRUD model operations mapped to the CRUD operation they derive from, see `DerivedOperations`
+const DERIVED_OPERATIONS: DerivedOperations = {
+    stream: 'findMany',
+};
 
 // #region Extended result field helpers
 

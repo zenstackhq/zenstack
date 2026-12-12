@@ -345,6 +345,25 @@ export const CRUD_EXT = [...CRUD, 'post-update'] as const;
 
 // #region Model operations
 
+/**
+ * Options for streaming query results.
+ */
+export type StreamOptions = {
+    /**
+     * Number of rows the database driver fetches per round trip, for drivers that support it
+     * (e.g., PostgreSQL with a cursor). Defaults to 100.
+     */
+    chunkSize?: number;
+};
+
+/**
+ * Model operations that aren't CRUD operations themselves but derive from one, mapped to the
+ * operation they derive from. Slicing includes or excludes them together with that operation.
+ */
+export type DerivedOperations = {
+    stream: 'findMany';
+};
+
 type SliceOperations<
     T extends Record<string, unknown>,
     Schema extends SchemaDef,
@@ -353,7 +372,14 @@ type SliceOperations<
 > = Omit<
     {
         // keep only operations included by slicing options
-        [Key in keyof T as Key extends GetSlicedOperations<Schema, Model, Options> ? Key : never]: T[Key];
+        [Key in keyof T as Key extends GetSlicedOperations<Schema, Model, Options>
+            ? Key
+            : // derived operations are available iff the operation they derive from is
+              Key extends keyof DerivedOperations
+              ? DerivedOperations[Key] extends GetSlicedOperations<Schema, Model, Options>
+                  ? Key
+                  : never
+              : never]: T[Key];
     },
     // exclude create operations for models that don't allow create (delegate models, required Unsupported fields)
     ModelAllowsCreate<Schema, Model> extends true ? never : OperationsRequiringCreate
@@ -531,6 +557,44 @@ type CommonModelOperations<
     findMany<T extends CrudArgsType<Schema, Model, 'findMany', Options, ExtQueryArgs, ExtResult>>(
         args?: SelectSubset<T, CrudArgsType<Schema, Model, 'findMany', Options, ExtQueryArgs, ExtResult>, Options>,
     ): ZenStackPromise<CrudReturnType<Schema, Model, 'findMany', T, Options, ExtResult>>;
+
+    /**
+     * Streams entities from the database. Takes the same args as {@link findMany}, but instead of
+     * loading all results into memory, rows are streamed from the database driver and yielded one
+     * at a time as they arrive.
+     *
+     * The query is sent lazily, when iteration starts. A database connection is held until the
+     * iteration completes, is stopped early (e.g., with `break`), or fails. Avoid running other
+     * queries on the same connection (e.g., inside an interactive transaction) while iterating.
+     *
+     * Notes:
+     * - Streaming relies on the database driver: for PostgreSQL, the `cursor` option must be set in
+     *   the dialect config (see Kysely's `PostgresDialect`).
+     * - Negative `take` is not supported.
+     * - Access policies and other `onKyselyQuery` hooks apply, but `onQuery` plugin hooks are not
+     *   invoked.
+     * - The returned iterator can't be used in a sequential `$transaction` call.
+     *
+     * @param args - query args. See {@link findMany}.
+     * @param options - streaming options
+     * @returns an async iterator of entities
+     *
+     * @example
+     * ```ts
+     * const stream = db.user.stream({
+     *     where: { active: true },
+     *     include: { posts: true },
+     * });
+     *
+     * for await (const user of stream) {
+     *     console.log(user.email, user.posts.length);
+     * }
+     * ```
+     */
+    stream<T extends CrudArgsType<Schema, Model, 'findMany', Options, ExtQueryArgs, ExtResult>>(
+        args?: SelectSubset<T, CrudArgsType<Schema, Model, 'findMany', Options, ExtQueryArgs, ExtResult>, Options>,
+        options?: StreamOptions,
+    ): AsyncIterableIterator<CrudReturnType<Schema, Model, 'findMany', T, Options, ExtResult>[number]>;
 
     /**
      * Returns a uniquely identified entity.
