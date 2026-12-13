@@ -58,7 +58,6 @@ import {
     isBeforeInvocation,
     isFalseNode,
     isTrueNode,
-    logicalNot,
     rejectParameterizedComputedField,
     trueNode,
 } from './utils';
@@ -215,14 +214,17 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
         const updateFilter = conjunction(this.dialect, [modelLevelFilter, node.where?.where ?? trueNode(this.dialect)]);
 
         // check if any rows violate field-level policies: satisfying update filter but not field-level filter:
-        // `SELECT 1 FROM <table> WHERE <updateFilter> AND NOT <fieldLevelFilter>`
+        // `SELECT 1 FROM <table> WHERE <updateFilter> AND COALESCE(<fieldLevelFilter>, false) = false`
+        // NOTE: a plain `NOT <fieldLevelFilter>` is wrong here because the filter can evaluate to NULL
+        // (e.g., `auth().admin` with no auth user), and `NOT NULL` is NULL, which would make violating
+        // rows invisible to this check.
         const violatingRowsQuery = this.eb
             .selectFrom(mutationModel)
             .select(this.eb.lit(1).as('_'))
             .where(
                 () =>
                     new ExpressionWrapper(
-                        conjunction(this.dialect, [updateFilter, logicalNot(this.dialect, fieldLevelFilter)]),
+                        conjunction(this.dialect, [updateFilter, buildIsFalse(fieldLevelFilter, this.dialect)]),
                     ),
             );
 
