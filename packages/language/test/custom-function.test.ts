@@ -351,4 +351,20 @@ describe('Custom function tests', () => {
             'function inRange(value: Int, min: Int?, roles: Role[]?): Boolean',
         );
     });
+
+    it('accepts an empty list for an enum list parameter', async () => {
+        await loadSchema(
+            withDocument(
+                `function hasRoles(roles: Role[]): Boolean`,
+                `@@allow('read', hasRoles([]) || hasRoles([ADMIN]))`,
+            ),
+        );
+    });
+
+    it('rejects an array literal for a model list parameter', async () => {
+        await loadSchemaWithError(
+            withDocument(`function hasUser(users: User[]): Boolean`, `@@allow('read', hasUser([auth()]))`),
+            'an array literal cannot be passed to a model list parameter',
+        );
+    });
 });

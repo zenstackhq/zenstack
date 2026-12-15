@@ -18,8 +18,10 @@ export default class SchemaValidator implements AstValidator<Model> {
 
         const importedNames = new Set(importedModels.flatMap((m) => m.declarations.map((d) => d.name)));
 
-        const isProvidedDocument = (path: string | undefined) =>
-            !!path && (path.endsWith(STD_LIB_MODULE_NAME) || path.endsWith(PLUGIN_MODULE_NAME));
+        const isProvidedDocument = (path: string | undefined) => {
+            const fileName = path?.split('/').pop();
+            return fileName === STD_LIB_MODULE_NAME || fileName === PLUGIN_MODULE_NAME;
+        };
         const isUserSchema = !isProvidedDocument(model.$document?.uri.path);
 
         // function names are unique across the schema, the standard library, and the plugins: a call

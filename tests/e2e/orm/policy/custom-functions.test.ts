@@ -254,19 +254,18 @@ describe('custom function tests', () => {
             await expect(asMember.document.create({ data: { id: 10, title: 'x', ownerId: 2 } })).toResolveTruthy();
         });
 
-        it('rejects accessing a relation as a field and vice versa', async () => {
-            const db = await createPolicyTestClient(
-                schema
-                    .replace('RULES', `@@allow('read', isAdmin(owner) || ownerIsAdmin(this))`)
-                    .replace('function inOrg', 'function unused'),
-                {
-                    functions: {
-                        isAdmin: (_eb: any, [user]: any[]) => user.field('org'),
-                        ownerIsAdmin: (_eb: any, [doc]: any[]) => doc.relation('title'),
-                    },
-                } as any,
-            );
-            await expect(db.document.findMany()).rejects.toThrow(/is a relation/);
+        it('rejects accessing a relation as a field', async () => {
+            const db = await createPolicyTestClient(schema.replace('RULES', `@@allow('read', isAdmin(owner))`), {
+                functions: { isAdmin: (_eb: any, [user]: any[]) => user.field('org') },
+            } as any);
+            await expect(db.document.findMany()).rejects.toThrow(/Field "org" of model "User" is a relation/);
+        });
+
+        it('rejects accessing a field as a relation', async () => {
+            const db = await createPolicyTestClient(schema.replace('RULES', `@@allow('read', ownerIsAdmin(this))`), {
+                functions: { ownerIsAdmin: (_eb: any, [doc]: any[]) => doc.relation('title') },
+            } as any);
+            await expect(db.document.findMany()).rejects.toThrow(/Field "title" of model "Document" is not a relation/);
         });
     });
 
@@ -917,6 +916,74 @@ describe('Custom function results and argument forms', () => {
         await expect(db.doc.findMany()).resolves.toEqual([expect.objectContaining({ id: 2 })]);
     });
 
+    it('takes a comparison result as a whole when compared again', async () => {
+        const db = await createPolicyTestClient(
+            `
+            function matchesId(id: Int): Boolean
+
+            model Doc {
+                id Int @id
+                @@allow('read', matchesId(id) == false)
+            }
+            `,
+            { functions: { matchesId: (eb: any, [id]: any[]) => eb(id, '=', 1) } } as any,
+        );
+        await db.$unuseAll().doc.createMany({ data: [{ id: 1 }, { id: 2 }] });
+        await expect(db.doc.findMany()).resolves.toEqual([{ id: 2 }]);
+    });
+
+    it('reports a missing implementation for a function named like an object member', async () => {
+        const db = await createPolicyTestClient(
+            `
+            function toString(id: Int): Boolean
+
+            model Doc {
+                id Int @id
+                @@allow('read', toString(id))
+            }
+            `,
+        );
+        await expect(db.doc.findMany()).rejects.toThrow(
+            /"toString" is declared in the schema but doesn't have an implementation/,
+        );
+    });
+
+    it('reads members of relations of auth() collection items', async () => {
+        const db = await createPolicyTestClient(
+            `
+            function isNamed(name: String, expected: String): Boolean
+
+            model User {
+                id          Int          @id
+                name        String
+                memberships Membership[]
+                @@allow('all', true)
+            }
+
+            model Membership {
+                id     Int  @id
+                user   User @relation(fields: [userId], references: [id])
+                userId Int
+                @@allow('all', true)
+            }
+
+            model Doc {
+                id Int @id
+                @@allow('read', auth().memberships?[isNamed(user.name, 'alice')])
+            }
+            `,
+            { functions: { isNamed: (eb: any, [name, expected]: any[]) => eb(name, '=', expected) } } as any,
+        );
+        await db.$unuseAll().doc.create({ data: { id: 1 } });
+        const withMember = (name: string) =>
+            db.$setAuth({ id: 1, memberships: [{ id: 1, userId: 1, user: { id: 1, name } }] });
+        await expect(withMember('alice').doc.findMany()).resolves.toHaveLength(1);
+        await expect(withMember('bob').doc.findMany()).resolves.toHaveLength(0);
+        await expect(db.$setAuth({ id: 1, memberships: [{ id: 1, userId: 1 }] }).doc.findMany()).resolves.toHaveLength(
+            0,
+        );
+    });
+
     describe('before() as a model argument', () => {
         const schema = `
         enum Status {
@@ -1050,6 +1117,64 @@ describe('Custom function results and argument forms', () => {
             });
             await expect(db.doc.update({ where: { id: 1 }, data: { title: 'x' } })).toResolveTruthy();
             await expect(db.doc.update({ where: { id: 1 }, data: { ownerId: 2 } })).toBeRejectedByPolicy();
+        });
+
+        it('reads computed fields', async () => {
+            const db = await createPolicyTestClient(
+                `
+                function wasBig(d: Doc): Boolean
+
+                model Doc {
+                    id      Int @id
+                    size    Int
+                    doubled Int @computed
+                    @@allow('all', true)
+                    @@deny('post-update', wasBig(before()))
+                }
+                `,
+                {
+                    functions: { wasBig: (eb: any, [d]: any[]) => eb(d.field('doubled'), '>', 10) },
+                    computedFields: { doc: { doubled: (eb: any) => eb('size', '*', 2) } },
+                } as any,
+            );
+            await db.$unuseAll().doc.createMany({
+                data: [
+                    { id: 1, size: 1 },
+                    { id: 2, size: 9 },
+                ],
+            });
+            await expect(db.doc.update({ where: { id: 1 }, data: { size: 100 } })).toResolveTruthy();
+            await expect(db.doc.update({ where: { id: 2 }, data: { size: 1 } })).toBeRejectedByPolicy();
+        });
+
+        it.skipIf(getTestDbProvider() !== 'postgresql')('reads typed-JSON fields as JSON', async () => {
+            const db = await createPolicyTestClient(
+                `
+                type Meta {
+                    level Int
+                }
+
+                function wasLevel(d: Doc, level: Int): Boolean
+
+                model Doc {
+                    id   Int  @id
+                    n    Int
+                    meta Meta @json
+                    @@allow('all', true)
+                    @@deny('post-update', !wasLevel(before(), 3))
+                }
+                `,
+                {
+                    functions: {
+                        wasLevel: (_eb: any, [d, level]: any[]) =>
+                            sql<boolean>`(${d.field('meta')}->>'level')::int = ${level}`,
+                    },
+                } as any,
+            );
+            await db.$unuseAll().doc.create({ data: { id: 1, n: 1, meta: { level: 3 } } });
+            await db.$unuseAll().doc.create({ data: { id: 2, n: 1, meta: { level: 1 } } });
+            await expect(db.doc.update({ where: { id: 1 }, data: { n: 2 } })).toResolveTruthy();
+            await expect(db.doc.update({ where: { id: 2 }, data: { n: 2 } })).toBeRejectedByPolicy();
         });
 
         it('reads inherited fields of a delegate sub model', async () => {
@@ -1324,5 +1449,182 @@ describe('Custom functions with delegate model hierarchies', () => {
         );
         await seedDelegateData(db);
         expect(idsOf(await db.ratedVideo.findMany())).toEqual([1]);
+    });
+});
+
+describe('Custom functions with computed fields', () => {
+    const computedSchema = (rules: { owner?: string; doc?: string; note?: string }, declaration: string) => `
+        ${declaration}
+
+        model Owner {
+            id   Int   @id
+            docs Doc[]
+            @@allow('all', true)
+            ${rules.owner ?? ''}
+        }
+
+        model Doc {
+            id      Int    @id
+            size    Int
+            doubled Int    @computed
+            owner   Owner? @relation(fields: [ownerId], references: [id])
+            ownerId Int?
+            notes   Note[]
+            ${rules.doc ?? "@@allow('all', true)"}
+        }
+
+        model Note {
+            id    Int @id
+            doc   Doc @relation(fields: [docId], references: [id])
+            docId Int
+            ${rules.note ?? "@@allow('all', true)"}
+        }
+        `;
+
+    const computedFields = { Doc: { doubled: (eb: any) => eb('size', '*', 2) } };
+    const isBigDoc = (eb: any, [doc]: any[]) => eb(doc.field('doubled'), '>', 10);
+    const ids = (rows: { id: number }[]) => rows.map((row) => row.id).sort();
+
+    async function seed(db: any) {
+        const raw = db.$unuseAll();
+        await raw.owner.createMany({ data: [{ id: 1 }, { id: 2 }] });
+        await raw.doc.createMany({
+            data: [
+                { id: 1, size: 1, ownerId: 1 },
+                { id: 2, size: 9, ownerId: 2 },
+            ],
+        });
+        await raw.note.createMany({
+            data: [
+                { id: 1, docId: 1 },
+                { id: 2, docId: 2 },
+            ],
+        });
+    }
+
+    it('passes a computed field as a scalar argument', async () => {
+        const db = await createPolicyTestClient(
+            computedSchema({ doc: `@@allow('all', isBig(doubled))` }, 'function isBig(n: Int): Boolean'),
+            { functions: { isBig: (eb: any, [n]: any[]) => eb(n, '>', 10) }, computedFields } as any,
+        );
+        await seed(db);
+        expect(ids(await db.doc.findMany())).toEqual([2]);
+    });
+
+    it('reads a computed field from a handle of this', async () => {
+        const db = await createPolicyTestClient(
+            computedSchema({ doc: `@@allow('all', isBig(this))` }, 'function isBig(d: Doc): Boolean'),
+            { functions: { isBig: isBigDoc }, computedFields } as any,
+        );
+        await seed(db);
+        expect(ids(await db.doc.findMany())).toEqual([2]);
+        await expect(db.doc.update({ where: { id: 1 }, data: { size: 20 } })).toBeRejectedNotFound();
+        await expect(db.doc.update({ where: { id: 2 }, data: { size: 20 } })).toResolveTruthy();
+    });
+
+    it('reads a computed field of the input in a create rule', async () => {
+        const db = await createPolicyTestClient(
+            computedSchema({ doc: `@@allow('all', isBig(this))` }, 'function isBig(d: Doc): Boolean'),
+            { functions: { isBig: isBigDoc }, computedFields } as any,
+        );
+        await expect(db.doc.create({ data: { id: 1, size: 50 } })).toResolveTruthy();
+        await expect(db.doc.create({ data: { id: 2, size: 1 } })).toBeRejectedByPolicy();
+    });
+
+    it('reads a computed field from a handle of a relation', async () => {
+        const db = await createPolicyTestClient(
+            computedSchema({ note: `@@allow('all', isBig(doc))` }, 'function isBig(d: Doc): Boolean'),
+            { functions: { isBig: isBigDoc }, computedFields } as any,
+        );
+        await seed(db);
+        expect(ids(await db.note.findMany())).toEqual([2]);
+    });
+
+    it('reads a computed field of a relation of a handle', async () => {
+        const db = await createPolicyTestClient(
+            computedSchema({ note: `@@allow('all', hasBigDoc(this))` }, 'function hasBigDoc(n: Note): Boolean'),
+            {
+                functions: {
+                    hasBigDoc: (eb: any, [note]: any[]) => eb(note.relation('doc').field('doubled'), '>', 10),
+                },
+                computedFields,
+            } as any,
+        );
+        await seed(db);
+        expect(ids(await db.note.findMany())).toEqual([2]);
+    });
+
+    it('passes a computed field inside a relation predicate', async () => {
+        const db = await createPolicyTestClient(
+            computedSchema({ owner: `@@deny('read', !(docs?[isBig(doubled)]))` }, 'function isBig(n: Int): Boolean'),
+            { functions: { isBig: (eb: any, [n]: any[]) => eb(n, '>', 10) }, computedFields } as any,
+        );
+        await seed(db);
+        expect(ids(await db.owner.findMany())).toEqual([2]);
+    });
+
+    it('does not expose computed fields as columns of a list query', async () => {
+        const db = await createPolicyTestClient(
+            computedSchema({ owner: `@@deny('read', !anyBig(docs))` }, 'function anyBig(d: Doc[]): Boolean'),
+            {
+                functions: {
+                    anyBig: (eb: any, [docs]: any[]) => eb.exists(docs.query().where('doubled', '>', 10).select('id')),
+                },
+                computedFields,
+            } as any,
+        );
+        await seed(db);
+        await expect(db.owner.findMany()).rejects.toThrow();
+    });
+
+    it('reads a computed field inherited from a delegate base model', async () => {
+        const db = await createPolicyTestClient(
+            `
+            function isBig(a: Asset): Boolean
+            function isBigVideo(v: Video): Boolean
+            function isBigValue(n: Int): Boolean
+
+            model Asset {
+                id       Int       @id
+                size     Int
+                doubled  Int       @computed
+                type     String
+                comments Comment[]
+                @@delegate(type)
+                @@allow('all', true)
+            }
+
+            model Video extends Asset {
+                url String
+                @@deny('read', !isBigVideo(this) || !isBigValue(doubled))
+            }
+
+            model Comment {
+                id      Int   @id
+                asset   Asset @relation(fields: [assetId], references: [id])
+                assetId Int
+                @@allow('all', isBig(asset))
+            }
+            `,
+            {
+                functions: {
+                    isBig: (eb: any, [asset]: any[]) => eb(asset.field('doubled'), '>', 10),
+                    isBigVideo: (eb: any, [video]: any[]) => eb(video.field('doubled'), '>', 10),
+                    isBigValue: (eb: any, [n]: any[]) => eb(n, '>', 10),
+                },
+                computedFields: { Asset: { doubled: (eb: any) => eb('size', '*', 2) } },
+            } as any,
+        );
+        const raw = db.$unuseAll();
+        await raw.video.create({ data: { id: 1, size: 1, url: 'a' } });
+        await raw.video.create({ data: { id: 2, size: 9, url: 'b' } });
+        await raw.comment.createMany({
+            data: [
+                { id: 1, assetId: 1 },
+                { id: 2, assetId: 2 },
+            ],
+        });
+        expect(ids(await db.video.findMany())).toEqual([2]);
+        expect(ids(await db.comment.findMany())).toEqual([2]);
     });
 });

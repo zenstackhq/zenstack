@@ -788,7 +788,11 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
         }
 
         const fields = new Set<string>();
-        const allFields = QueryUtils.getModelFields(this.client.$schema, model, { inherited: true });
+        // parameterized computed fields can't be evaluated without query-time args
+        const allFields = QueryUtils.getModelFields(this.client.$schema, model, {
+            inherited: true,
+            computed: true,
+        }).filter((f) => !(f.computed && f.params));
         const fieldCollector = new (class extends SchemaUtils.ExpressionVisitor {
             protected override visitMember(e: MemberExpression): void {
                 if (isBeforeInvocation(e.receiver)) {

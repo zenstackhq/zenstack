@@ -3050,9 +3050,10 @@ export type FunctionModelArg<Schema extends SchemaDef, Model extends GetModels<S
     readonly model: Model;
 
     /**
-     * Gets a non-relation field of the row as a SQL expression.
+     * Gets a non-relation field of the row as a SQL expression. Computed fields can be read too,
+     * except those taking parameters.
      */
-    field<Field extends NonRelationFields<Schema, Model>>(
+    field<Field extends NonParamComputedNonRelationFields<Schema, Model>>(
         name: Field,
     ): Expression<MapModelFieldType<Schema, Model, Field>>;
 
@@ -3083,6 +3084,8 @@ export type FunctionModelListArg<Schema extends SchemaDef, Model extends GetMode
      * base model, with enum fields holding member names. Refer to the columns by field name only,
      * without qualifying them with the model name: the rows aren't selected under that name. For a
      * list from `auth()`, only the scalar fields of its items are available.
+     *
+     * Computed fields aren't columns of the rows. To use one, repeat its expression in the query.
      */
     query(): SelectQueryBuilder<
         Omit<ToKyselySchema<Schema>, Model> & { [Key in Model]: ToKyselyModelRows<Schema, Key> },

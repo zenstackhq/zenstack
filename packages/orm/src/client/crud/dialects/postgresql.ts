@@ -676,7 +676,10 @@ export class PostgresCrudDialect<Schema extends SchemaDef> extends LateralJoinDi
                             sql`(${sql.join(
                                 row.map((v, i) =>
                                     // an untyped parameter is taken as text, which binary data isn't valid as
-                                    fields[i]!.type === 'Bytes' && !fields[i]!.array && v !== null && v !== undefined
+                                    this.getSqlType(fields[i]!.type) === 'bytea' &&
+                                    !fields[i]!.array &&
+                                    v !== null &&
+                                    v !== undefined
                                         ? sql`CAST(${sql.val(v)} AS bytea)`
                                         : sql.val(v),
                                 ),

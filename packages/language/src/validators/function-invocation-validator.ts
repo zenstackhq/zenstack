@@ -10,9 +10,11 @@ import {
     FunctionDecl,
     FunctionParam,
     InvocationExpr,
+    isArrayExpr,
     isDataFieldAttribute,
     isDataModel,
     isDataModelAttribute,
+    isEnum,
     isStringLiteral,
     isThisExpr,
 } from '../generated/ast';
@@ -175,6 +177,18 @@ export default class FunctionInvocationValidator implements AstValidator<Express
         }
 
         const dstIsArray = param.type.array;
+
+        if (dstIsArray && isArrayExpr(arg.value)) {
+            if (isDataModel(dstRef?.ref)) {
+                // a list of models is a set of rows to query, which an array literal isn't
+                accept('error', `an array literal cannot be passed to a model list parameter`, { node: arg });
+                return false;
+            }
+            if (isEnum(dstRef?.ref) && arg.value.items.length === 0) {
+                // an empty list has no element type
+                return true;
+            }
+        }
 
         if (dstType === 'Any' && !dstIsArray) {
             // scalar 'any' can be assigned with anything

@@ -45,7 +45,6 @@ import {
     NOOP_QUERY_EXECUTOR,
     OperatorNode,
     ParensNode,
-    RawNode,
     ReferenceNode,
     SelectionNode,
     SelectQueryNode,
@@ -793,7 +792,7 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
 
     private transformCall(expr: CallExpression, context: ExpressionTransformerContext) {
         const func = this.getFunctionImpl(expr.function);
-        const customFuncDef = this.schema.functions?.[expr.function];
+        const customFuncDef = this.getOwn(this.schema.functions, expr.function);
         if (!func) {
             throw createUnsupportedError(
                 customFuncDef
@@ -823,10 +822,11 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
         });
 
         if (customFuncDef) {
-            // the result gets embedded into a larger expression, a raw SQL fragment has to be
-            // parenthesized to be taken as a whole: `a = 1 OR b = 2` combined with `AND c`
+            // the result gets embedded into a larger expression, and has to be taken as a whole there:
+            // raw SQL `a = 1 OR b = 2` combined with `AND c`, a comparison compared again (`a = 1 = false`).
+            // Values are kept as they are: constant rules are recognized by them.
             const node = result.toOperationNode();
-            if (RawNode.is(node)) {
+            if (!ValueNode.is(node) && !ParensNode.is(node)) {
                 return new ExpressionWrapper(ParensNode.create(node));
             }
         }
@@ -835,17 +835,30 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
 
     private getFunctionImpl(functionName: string) {
         // check built-in functions and implementations of custom functions
-        let func = (this.clientOptions.functions as Record<string, ZModelFunction<Schema>> | undefined)?.[functionName];
+        let func = this.getOwn(
+            this.clientOptions.functions as Record<string, ZModelFunction<Schema>> | undefined,
+            functionName,
+        );
         if (!func) {
             // check plugins
             for (const plugin of this.clientOptions.plugins ?? []) {
-                if (plugin.functions?.[functionName]) {
-                    func = plugin.functions[functionName] as unknown as ZModelFunction<Schema>;
+                func = this.getOwn(plugin.functions, functionName) as unknown as ZModelFunction<Schema> | undefined;
+                if (func) {
                     break;
                 }
             }
         }
         return func;
+    }
+
+    // whether the type is a custom type whose values are JSON objects
+    private isTypedJson(type: string) {
+        return QueryUtils.isTypeDef(this.schema, type) && !QueryUtils.isPrimitiveTypeDef(this.schema, type);
+    }
+
+    // looks up by name without reaching inherited members like `toString`
+    private getOwn<T>(map: Record<string, T> | undefined, name: string): T | undefined {
+        return map && Object.hasOwn(map, name) ? map[name] : undefined;
     }
 
     private transformCallArg(
@@ -905,11 +918,7 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
             }
         }
 
-        if (
-            param &&
-            QueryUtils.isTypeDef(this.schema, param.type) &&
-            !QueryUtils.isPrimitiveTypeDef(this.schema, param.type)
-        ) {
+        if (param && this.isTypedJson(param.type)) {
             // custom type values are JSON: a value from `auth()` is passed as a JSON parameter, and a
             // typed-JSON field as its column, cast to JSON as it's text where the row is a set of values
             // instead of a table row (the entity being created, `before()`)
@@ -1066,9 +1075,11 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
         return {
             model,
             field: (name: string) => {
-                this.requireCustomFunctionArgField(model, name, 'field');
+                const fieldDef = this.requireCustomFunctionArgField(model, name, 'field');
                 // the values are loaded with enum fields already read as member names
-                return new ExpressionWrapper(this.transform(this.appendMember(expr, name), context));
+                const value = new ExpressionWrapper(this.transform(this.appendMember(expr, name), context));
+                // and with JSON as text
+                return this.isTypedJson(fieldDef.type) ? this.dialect.castJson(value) : value;
             },
             relation: (name: string): unknown => {
                 this.requireCustomFunctionArgField(model, name, 'relation');
@@ -1308,6 +1319,12 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
         // `auth()` member access
         if (this.isAuthCall(expr.receiver)) {
             return this.valueMemberAccess(this.auth, expr, this.authType);
+        }
+
+        // member of a field of the value being evaluated, e.g., `user.name` of an item of `auth().memberships`
+        if (ExpressionUtils.isField(expr.receiver) && context.contextValue) {
+            const fieldDef = QueryUtils.requireField(this.schema, context.modelOrType, expr.receiver.field);
+            return this.valueMemberAccess(context.contextValue[expr.receiver.field], expr, fieldDef.type);
         }
 
         // `before()` member access
