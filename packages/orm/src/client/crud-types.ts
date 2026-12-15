@@ -24,6 +24,7 @@ import type {
     GetTypeDefs,
     IsDelegateModel,
     ModelFieldIsOptional,
+    FunctionDef,
     NonRelationFields,
     ProcedureDef,
     RelationFields,
@@ -36,7 +37,7 @@ import type {
     TypeDefIsPrimitive,
     UpdatedAtInfo,
 } from '@zenstackhq/schema';
-import type { ExpressionBuilder, OperandExpression, SqlBool } from 'kysely';
+import type { Expression, ExpressionBuilder, OperandExpression, SelectQueryBuilder, SqlBool } from 'kysely';
 import type { DbNull, JsonNull, JsonNullValues, JsonValue } from '../common-types';
 import type {
     AtLeast,
@@ -64,9 +65,9 @@ import type {
     CoreReadOperations,
     CoreUpdateOperations,
 } from './crud/operations/base';
-import type { FilterKind, QueryOptions } from './options';
+import type { FilterKind, QueryOptions, ZModelFunctionContext } from './options';
 import type { ExtQueryArgsBase, ExtResultBase } from './plugin';
-import type { ToKyselySchema } from './query-builder';
+import type { ToKyselyModelRows, ToKyselySchema } from './query-builder';
 import type { GetSlicedFilterKindsForField, GetSlicedModels, ModelAllowsCreate } from './type-utils';
 
 //#region Query results
@@ -3029,6 +3030,105 @@ type MapParam<Schema extends SchemaDef, P> = P extends { type: infer U }
           P extends { optional: true } ? true : false
       >
     : never;
+
+// #endregion
+
+// #region Custom functions
+
+export type GetFunctionNames<Schema extends SchemaDef> = Schema extends { functions: Record<string, FunctionDef> }
+    ? Extract<keyof Schema['functions'], string>
+    : never;
+
+/**
+ * A model-typed argument of a custom function: `this`, a to-one relation, `auth()`, or a member of
+ * those. It stands for a single row, whichever of those it comes from.
+ */
+export type FunctionModelArg<Schema extends SchemaDef, Model extends GetModels<Schema>> = {
+    /**
+     * The model name.
+     */
+    readonly model: Model;
+
+    /**
+     * Gets a non-relation field of the row as a SQL expression.
+     */
+    field<Field extends NonRelationFields<Schema, Model>>(
+        name: Field,
+    ): Expression<MapModelFieldType<Schema, Model, Field>>;
+
+    /**
+     * Gets a relation of the row: a to-one relation as a single row, a to-many relation as a list.
+     */
+    relation<Field extends RelationFields<Schema, Model>>(
+        name: Field,
+    ): FieldIsArray<Schema, Model, Field> extends true
+        ? FunctionModelListArg<Schema, RelationFieldType<Schema, Model, Field>>
+        : FunctionModelArg<Schema, RelationFieldType<Schema, Model, Field>>;
+};
+
+/**
+ * A model-list-typed argument of a custom function: a to-many relation, or a list from `auth()`.
+ */
+export type FunctionModelListArg<Schema extends SchemaDef, Model extends GetModels<Schema>> = {
+    /**
+     * The model name.
+     */
+    readonly model: Model;
+
+    /**
+     * Gets a Kysely query builder selecting from the rows of the list. For a relation, the query
+     * is correlated to the row that the relation belongs to.
+     *
+     * The rows have the model's scalar fields as columns, including those inherited from a delegate
+     * base model, with enum fields holding member names. Refer to the columns by field name only,
+     * without qualifying them with the model name: the rows aren't selected under that name. For a
+     * list from `auth()`, only the scalar fields of its items are available.
+     */
+    query(): SelectQueryBuilder<
+        Omit<ToKyselySchema<Schema>, Model> & { [Key in Model]: ToKyselyModelRows<Schema, Key> },
+        Model,
+        {}
+    >;
+};
+
+type MapFunctionParam<Schema extends SchemaDef, Param> = Param extends { type: infer Type extends string }
+    ? Type extends GetModels<Schema>
+        ? Param extends { array: true }
+            ? FunctionModelListArg<Schema, Type>
+            : FunctionModelArg<Schema, Type>
+        : Type extends GetTypeDefs<Schema>
+          ? TypeDefIsPrimitive<Schema, Type> extends true
+              ? // a primitive custom type is a value of its base type
+                Expression<Param extends { array: true } ? MapScalarType<Schema, Type>[] : MapScalarType<Schema, Type>>
+              : // a custom type value is a JSON value, to be read with the database's JSON operators
+                Expression<unknown>
+          : Expression<Param extends { array: true } ? MapType<Schema, Type>[] : MapType<Schema, Type>>
+    : never;
+
+type MapFunctionParams<Schema extends SchemaDef, Params> = Params extends readonly [infer Head, ...infer Rest]
+    ? Head extends { optional: true }
+        ? [arg?: MapFunctionParam<Schema, Head>, ...rest: MapFunctionParams<Schema, Rest>]
+        : [arg: MapFunctionParam<Schema, Head>, ...rest: MapFunctionParams<Schema, Rest>]
+    : [];
+
+/**
+ * Arguments passed to the implementation of a custom function, typed from its ZModel declaration.
+ */
+export type FunctionArgs<Schema extends SchemaDef, Name extends GetFunctionNames<Schema>> = Schema extends {
+    functions: Record<string, FunctionDef>;
+}
+    ? MapFunctionParams<Schema, Schema['functions'][Name]['params']>
+    : never;
+
+/**
+ * Signature of the implementation of a custom function: it builds the SQL expression that the
+ * function call is evaluated to.
+ */
+export type FunctionHandler<Schema extends SchemaDef, Name extends GetFunctionNames<Schema>> = (
+    eb: ExpressionBuilder<ToKyselySchema<Schema>, keyof ToKyselySchema<Schema>>,
+    args: FunctionArgs<Schema, Name>,
+    context: ZModelFunctionContext<Schema>,
+) => Expression<unknown>;
 
 // #endregion
 

@@ -19,8 +19,11 @@ import {
 import {
     getFunctionExpressionContext,
     getLiteral,
+    getRecursiveBases,
     isCheckInvocation,
     isDataFieldReference,
+    isDelegateModel,
+    isPrimitiveTypeDef,
     mapBuiltinTypeToExpressionType,
     typeAssignable,
 } from '../utils';
@@ -157,8 +160,14 @@ export default class FunctionInvocationValidator implements AstValidator<Express
             return false;
         }
 
-        const dstType = param.type.type;
-        if (!dstType) {
+        // a parameter declared with a primitive custom type takes values of its base type
+        const primitiveTypeDef =
+            param.type.reference?.ref && isPrimitiveTypeDef(param.type.reference.ref)
+                ? param.type.reference.ref
+                : undefined;
+        const dstType = primitiveTypeDef ? primitiveTypeDef.base : param.type.type;
+        const dstRef = primitiveTypeDef ? undefined : param.type.reference;
+        if (!dstType && !dstRef?.ref) {
             accept('error', 'parameter type cannot be resolved', {
                 node: param,
             });
@@ -166,7 +175,6 @@ export default class FunctionInvocationValidator implements AstValidator<Express
         }
 
         const dstIsArray = param.type.array;
-        const dstRef = param.type.reference;
 
         if (dstType === 'Any' && !dstIsArray) {
             // scalar 'any' can be assigned with anything
@@ -175,6 +183,13 @@ export default class FunctionInvocationValidator implements AstValidator<Express
 
         if (typeof argResolvedType.decl === 'string') {
             // scalar type
+            if (!dstType) {
+                // parameter is declared with an enum, model, or custom type
+                accept('error', `argument is not assignable to parameter`, {
+                    node: arg,
+                });
+                return false;
+            }
             const dstScalarType = mapBuiltinTypeToExpressionType(dstType);
             const srcScalarType = mapBuiltinTypeToExpressionType(argResolvedType.decl);
             if (!typeAssignable(dstScalarType, srcScalarType, arg.value) || dstIsArray !== argResolvedType.array) {
@@ -185,7 +200,13 @@ export default class FunctionInvocationValidator implements AstValidator<Express
             }
         } else {
             // enum or model type
-            if ((dstRef?.ref !== argResolvedType.decl && dstType !== 'Any') || dstIsArray !== argResolvedType.array) {
+            if (
+                (dstRef?.ref !== argResolvedType.decl &&
+                    dstType !== 'Any' &&
+                    !this.isBaseModelOf(dstRef?.ref, argResolvedType.decl)) ||
+                // `auth()` doesn't say whether it's an array
+                !!dstIsArray !== !!argResolvedType.array
+            ) {
                 accept('error', `argument is not assignable to parameter`, {
                     node: arg,
                 });
@@ -194,6 +215,16 @@ export default class FunctionInvocationValidator implements AstValidator<Express
         }
 
         return true;
+    }
+
+    // a model can be passed where one of its delegate base models is expected
+    private isBaseModelOf(base: unknown, decl: unknown) {
+        return (
+            isDataModel(base) &&
+            isDelegateModel(base) &&
+            isDataModel(decl) &&
+            getRecursiveBases(decl).some((b) => b === base)
+        );
     }
 
     @func('uuid')

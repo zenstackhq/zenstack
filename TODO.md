@@ -35,12 +35,12 @@
         - [x] Pagination
             - [x] Skip and limit
             - [x] Cursor
-        - [ ] Filtering
+        - [x] Filtering
             - [x] Unique fields
             - [x] Scalar fields
             - [x] Relation fields
             - [x] JSON filtering
-            - [ ] Full-text search
+            - [x] Full-text search
         - [x] Sort
             - [x] Scalar fields
             - [x] Relation fields
@@ -67,7 +67,7 @@
     - [x] Transactions
         - [x] Interactive transaction
         - [x] Sequential transaction
-    - [ ] Extensibility
+    - [x] Extensibility
         - [x] Query builder API
         - [x] Computed fields
         - [x] Plugin
@@ -85,7 +85,7 @@
         - [x] Custom field name
         - [x] Global omit
         - [x] DbNull vs JsonNull
-        - [ ] Migrate to tsdown
+        - [x] Migrate to tsdown
         - [x] @default validation
     - [x] Benchmark
 - [x] Plugin
@@ -102,10 +102,10 @@
     - [x] Field-level policies
     - [x] Inject "on conflict do update"
     - [x] `check` function
-    - [ ] Custom functions
+    - [x] Custom functions
     - [x] Accessing tables not in the schema
 - [x] Migration
-- [ ] Databases
+- [x] Databases
     - [x] SQLite
     - [x] PostgreSQL
         - [x] Multi-schema

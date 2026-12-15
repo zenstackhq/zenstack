@@ -1904,6 +1904,12 @@ export abstract class BaseCrudDialect<Schema extends SchemaDef> {
     abstract castText<T extends Expression<any>>(expression: T): T;
 
     /**
+     * Casts the given expression to the database's JSON type, so that its JSON operators and functions
+     * apply to it.
+     */
+    abstract castJson<T extends Expression<any>>(expression: T): T;
+
+    /**
      * Trims double quotes from the start and end of a text expression.
      */
     abstract trimTextQuotes<T extends Expression<string>>(expression: T): T;

@@ -15,6 +15,7 @@ export type SchemaDef = {
     typeDefs?: Record<string, TypeDefDef>;
     plugins: Record<string, unknown>;
     procedures?: Record<string, ProcedureDef>;
+    functions?: Record<string, FunctionDef>;
     authType?: GetModels<SchemaDef> | GetTypeDefs<SchemaDef>;
 };
 
@@ -86,18 +87,35 @@ export type FieldDef = {
      * corresponding arguments are supplied at query time wherever the field is used — `orderBy`,
      * `where`/`having`, `select`/`include`, the aggregate inputs, and `groupBy`.
      */
-    params?: Record<string, ProcedureParam>;
+    params?: Record<string, ParamDef>;
     originModel?: string;
     isDiscriminator?: boolean;
 };
 
-export type ProcedureParam = { name: string; type: string; array?: boolean; optional?: boolean };
+/**
+ * Definition of a parameter of a field, a procedure, or a custom function.
+ */
+export type ParamDef = { name: string; type: string; array?: boolean; optional?: boolean };
+
+/**
+ * @deprecated Use {@link ParamDef} instead.
+ */
+export type ProcedureParam = ParamDef;
 
 export type ProcedureDef = {
-    params: Record<string, ProcedureParam>;
+    params: Record<string, ParamDef>;
     returnType: string;
     returnArray?: boolean;
     mutation?: boolean;
+};
+
+/**
+ * Definition of a custom function declared in ZModel. Its parameters are positional.
+ */
+export type FunctionDef = {
+    params: readonly ParamDef[];
+    returnType: string;
+    returnArray?: boolean;
 };
 
 export type BuiltinType =

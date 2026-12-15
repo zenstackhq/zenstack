@@ -5,6 +5,7 @@ import {
     ExpressionUtils,
     type BuiltinType,
     type Expression,
+    type CallExpression,
     type MemberExpression,
     type SchemaDef,
 } from '@zenstackhq/orm/schema';
@@ -787,6 +788,7 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
         }
 
         const fields = new Set<string>();
+        const allFields = QueryUtils.getModelFields(this.client.$schema, model, { inherited: true });
         const fieldCollector = new (class extends SchemaUtils.ExpressionVisitor {
             protected override visitMember(e: MemberExpression): void {
                 if (isBeforeInvocation(e.receiver)) {
@@ -794,6 +796,15 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
                     fields.add(e.members[0]!);
                 }
                 super.visitMember(e);
+            }
+
+            protected override visitCall(e: CallExpression): void {
+                if (e.args?.some((arg) => isBeforeInvocation(arg))) {
+                    // `before()` passed to a custom function as a whole: which fields are read is up to
+                    // the function's implementation, so all of them are loaded
+                    allFields.forEach((f) => fields.add(f.name));
+                }
+                super.visitCall(e);
             }
         })();
 

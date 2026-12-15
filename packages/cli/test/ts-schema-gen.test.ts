@@ -209,6 +209,61 @@ procedure getIds(): Int[]
         });
     });
 
+    it('generates custom function declarations', async () => {
+        const { schema } = await generateTsSchema(`
+model User {
+    id   Int    @id
+    name String
+    docs Doc[]
+    @@allow('read', isShort(name) || anyOwner(docs))
+}
+
+model Doc {
+    id      Int  @id
+    owner   User @relation(fields: [ownerId], references: [id])
+    ownerId Int
+    @@allow('read', owns(owner, this))
+}
+
+function isShort(s: String, max: Int?): Boolean
+function owns(user: User, doc: Doc): Boolean
+function anyOwner(docs: Doc[]): Boolean
+        `);
+
+        // only user-declared functions are generated, with ordered parameters
+        expect(schema.functions).toEqual({
+            isShort: {
+                params: [
+                    { name: 's', type: 'String' },
+                    { name: 'max', optional: true, type: 'Int' },
+                ],
+                returnType: 'Boolean',
+            },
+            owns: {
+                params: [
+                    { name: 'user', type: 'User' },
+                    { name: 'doc', type: 'Doc' },
+                ],
+                returnType: 'Boolean',
+            },
+            anyOwner: {
+                params: [{ name: 'docs', array: true, type: 'Doc' }],
+                returnType: 'Boolean',
+            },
+        });
+    });
+
+    it('generates no functions when none are declared', async () => {
+        const { schema } = await generateTsSchema(`
+model User {
+    id   Int    @id
+    name String
+    @@allow('read', contains(name, 'a') && auth() != null)
+}
+        `);
+        expect(schema.functions).toBeUndefined();
+    });
+
     it('merges fields and attributes from mixins', async () => {
         const { schema } = await generateTsSchema(`
 type Timestamped {
