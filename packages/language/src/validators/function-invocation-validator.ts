@@ -184,8 +184,13 @@ export default class FunctionInvocationValidator implements AstValidator<Express
                 accept('error', `an array literal cannot be passed to a model list parameter`, { node: arg });
                 return false;
             }
-            if (isEnum(dstRef?.ref) && arg.value.items.length === 0) {
-                // an empty list has no element type
+            if (isEnum(dstRef?.ref)) {
+                // a list literal is typed by its first item, so the others are checked here;
+                // an empty one has no element type
+                if (arg.value.items.some((item) => item.$resolvedType?.decl !== dstRef.ref)) {
+                    accept('error', `argument is not assignable to parameter`, { node: arg });
+                    return false;
+                }
                 return true;
             }
         }

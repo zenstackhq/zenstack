@@ -361,6 +361,16 @@ describe('Custom function tests', () => {
         );
     });
 
+    it('rejects a list for an enum list parameter with items of another enum', async () => {
+        await loadSchemaWithError(
+            withDocument(
+                `enum Level {\n    HIGH\n    LOW\n}\nfunction hasRoles(roles: Role[]): Boolean`,
+                `@@allow('read', hasRoles([ADMIN, HIGH]))`,
+            ),
+            'argument is not assignable to parameter',
+        );
+    });
+
     it('rejects an array literal for a model list parameter', async () => {
         await loadSchemaWithError(
             withDocument(`function hasUser(users: User[]): Boolean`, `@@allow('read', hasUser([auth()]))`),

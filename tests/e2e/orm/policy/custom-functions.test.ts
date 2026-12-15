@@ -1243,6 +1243,67 @@ describe('Custom function results and argument forms', () => {
         },
     );
 
+    it('passes binary values of auth() as bound values', async () => {
+        const db = await createPolicyTestClient(
+            `
+            type Auth {
+                id  Int
+                key Bytes
+                @@auth
+            }
+
+            function sameKey(a: Bytes, b: Bytes): Boolean
+
+            model Secret {
+                id  Int   @id
+                key Bytes
+                @@allow('read', sameKey(key, auth().key))
+            }
+            `,
+            { functions: { sameKey: (eb: any, [a, b]: any[]) => eb(a, '=', b) } } as any,
+        );
+        await db.$unuseAll().secret.createMany({
+            data: [
+                { id: 1, key: new Uint8Array([1, 2, 3]) },
+                { id: 2, key: new Uint8Array([4, 5, 6]) },
+            ],
+        });
+        const found = await db.$setAuth({ id: 1, key: new Uint8Array([4, 5, 6]) }).secret.findMany();
+        expect(found.map((secret: any) => secret.id)).toEqual([2]);
+    });
+
+    it.skipIf(getTestDbProvider() !== 'postgresql')(
+        'types an empty list argument by the declared element type',
+        async () => {
+            const db = await createPolicyTestClient(
+                `
+                function hasCode(codes: Int[], code: Int): Boolean
+
+                model Item {
+                    id   Int @id
+                    code Int
+                    @@allow('read', hasCode([1, 2], code))
+                    @@deny('read', hasCode([], code))
+                }
+                `,
+                {
+                    functions: {
+                        hasCode: (_eb: any, [codes, code]: any[]) =>
+                            sql<boolean>`array_position(${codes}, ${code}) is not null`,
+                    },
+                } as any,
+            );
+            await db.$unuseAll().item.createMany({
+                data: [
+                    { id: 1, code: 1 },
+                    { id: 2, code: 5 },
+                ],
+            });
+            const found = await db.item.findMany();
+            expect(found.map((item: any) => item.id)).toEqual([1]);
+        },
+    );
+
     it('compares enum arguments with enum fields of a list by member name', async () => {
         const db = await createPolicyTestClient(
             `

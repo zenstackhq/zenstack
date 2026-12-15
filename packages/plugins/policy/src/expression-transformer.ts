@@ -766,10 +766,11 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
                 .toOperationNode();
         } else {
             const transformed = this.dialect.transformInput(value, type, false) ?? null;
-            if (typeof transformed !== 'string') {
-                // simple non-string primitives can be immediate values
+            if (transformed === null || (typeof transformed !== 'string' && typeof transformed !== 'object')) {
+                // null and simple non-string primitives can be immediate values
                 return ValueNode.createImmediate(transformed);
             } else {
+                // strings, and values like binary data that can't be written into the SQL text
                 return ValueNode.create(transformed);
             }
         }
@@ -938,6 +939,11 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
                           `Declare the parameter with the model or custom type to receive it.`
                     : `A value of model or custom type "${objectType}" is passed as an extra argument that the function doesn't declare.`,
             );
+        }
+
+        if (param?.array && ExpressionUtils.isArray(arg) && arg.items.length === 0) {
+            // an empty list literal has no element type of its own, so it takes the parameter's
+            return this.dialect.buildArrayValue([], param.type);
         }
 
         // fields are compiled like anywhere else in a policy expression: qualified with the table they
