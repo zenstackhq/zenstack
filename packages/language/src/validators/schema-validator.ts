@@ -24,8 +24,8 @@ export default class SchemaValidator implements AstValidator<Model> {
         };
         const isUserSchema = !isProvidedDocument(model.$document?.uri.path);
 
-        // function names are unique across the schema, the standard library, and the plugins: a call
-        // is resolved, and its implementation looked up, by name only
+        // Function names must be unique across the schema, the standard library, and plugins,
+        // because calls and implementations are matched by name only.
         const providedFunctionNames = new Set(
             isUserSchema && model.declarations.some(isFunctionDecl)
                 ? this.documents.all

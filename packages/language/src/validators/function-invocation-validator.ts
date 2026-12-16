@@ -180,13 +180,13 @@ export default class FunctionInvocationValidator implements AstValidator<Express
 
         if (dstIsArray && isArrayExpr(arg.value)) {
             if (isDataModel(dstRef?.ref)) {
-                // a list of models is a set of rows to query, which an array literal isn't
+                // a model list parameter takes rows to query, not an array literal
                 accept('error', `an array literal cannot be passed to a model list parameter`, { node: arg });
                 return false;
             }
             if (isEnum(dstRef?.ref)) {
-                // a list literal is typed by its first item, so the others are checked here;
-                // an empty one has no element type
+                // A list literal's type comes from its first item only, so check every item here.
+                // An empty literal passes: it has no items to check.
                 if (arg.value.items.some((item) => item.$resolvedType?.decl !== dstRef.ref)) {
                     accept('error', `argument is not assignable to parameter`, { node: arg });
                     return false;

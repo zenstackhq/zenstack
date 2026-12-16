@@ -11,8 +11,8 @@ export default class FunctionDeclValidator implements AstValidator<FunctionDecl>
     validate(funcDecl: FunctionDecl, accept: ValidationAcceptor) {
         funcDecl.attributes.forEach((attr) => validateAttributeApplication(attr, accept));
 
-        // a function is implemented as a SQL expression, so it yields a scalar value (a primitive
-        // custom type is a scalar too)
+        // A function is implemented as a SQL expression, so it must return a scalar. A custom type
+        // that wraps a primitive counts as a scalar.
         const returnDecl = funcDecl.returnType.reference?.ref;
         if (isDataModel(returnDecl) || (isTypeDef(returnDecl) && !isPrimitiveTypeDef(returnDecl))) {
             accept('error', 'a function can only return a scalar or enum type', {

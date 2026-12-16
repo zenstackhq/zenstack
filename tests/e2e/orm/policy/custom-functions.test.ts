@@ -794,6 +794,32 @@ describe('custom function tests', () => {
         await expect(db.doc.findMany()).toResolveTruthy();
     });
 
+    it('passes a context of the client, the model and the operation', async () => {
+        let received: any;
+        const db = await createPolicyTestClient(
+            `
+            function allowed(): Boolean
+
+            model Doc {
+                id Int @id
+                @@allow('all', allowed())
+            }
+            `,
+            {
+                functions: {
+                    allowed: (eb: any, _args: any[], ctx: any) => {
+                        received = ctx;
+                        return eb.lit(true);
+                    },
+                },
+            } as any,
+        );
+        await db.doc.findMany();
+        expect(Object.keys(received).sort()).toEqual(['client', 'model', 'operation']);
+        expect(received).toMatchObject({ model: 'Doc', operation: 'read' });
+        expect(received.client.$schema).toBeDefined();
+    });
+
     it('reports a function without an implementation', async () => {
         const db = await createPolicyTestClient(
             `
@@ -1687,5 +1713,589 @@ describe('Custom functions with computed fields', () => {
         });
         expect(ids(await db.video.findMany())).toEqual([2]);
         expect(ids(await db.comment.findMany())).toEqual([2]);
+    });
+});
+
+// A custom function's implementation writes queries of its own around what it's given, so names
+// meet from three sides: the rows the policy is evaluated for, the rows of a list, and the tables
+// that the implementation joins. These tests pin how each one is told from the others.
+describe('Custom function list queries and name scoping', () => {
+    const ids = (rows: { id: number }[]) => rows.map((row) => row.id).sort();
+
+    describe('columns of the list and of joined tables', () => {
+        const schema = `
+            function hasMemberMatching(members: Membership[]): Boolean
+
+            model User {
+                id          Int          @id
+                name        String
+                memberships Membership[]
+                @@allow('all', true)
+            }
+
+            model Membership {
+                id      Int   @id
+                space   Space @relation(fields: [spaceId], references: [id])
+                spaceId Int
+                user    User  @relation(fields: [userId], references: [id])
+                userId  Int
+                @@allow('all', true)
+            }
+
+            model Space {
+                id      Int          @id
+                members Membership[]
+                @@allow('read', hasMemberMatching(members))
+            }
+            `;
+
+        // space 1 has membership 10 of alice, space 2 has membership 20 of bob
+        async function readableSpaces(hasMemberMatching: (eb: any, args: any[]) => any) {
+            const db = await createPolicyTestClient(schema, { functions: { hasMemberMatching } } as any);
+            const raw = db.$unuseAll();
+            await raw.user.createMany({
+                data: [
+                    { id: 1, name: 'alice' },
+                    { id: 2, name: 'bob' },
+                ],
+            });
+            await raw.space.createMany({ data: [{ id: 1 }, { id: 2 }] });
+            await raw.membership.createMany({
+                data: [
+                    { id: 10, spaceId: 1, userId: 1 },
+                    { id: 20, spaceId: 2, userId: 2 },
+                ],
+            });
+            try {
+                return ids(await db.space.findMany());
+            } finally {
+                // lets the next client of the same test recreate the database
+                await db.$disconnect();
+            }
+        }
+
+        it('refers to columns by name alone when no other table has them', async () => {
+            await expect(
+                readableSpaces((eb, [members]) =>
+                    eb.exists(
+                        members
+                            .query()
+                            .innerJoin('User', 'User.id', 'userId')
+                            .where('name', '=', 'alice')
+                            .select('userId'),
+                    ),
+                ),
+            ).resolves.toEqual([1]);
+        });
+
+        it('refers to columns of the list by its default name', async () => {
+            await expect(
+                readableSpaces((eb, [members]) =>
+                    eb.exists(members.query().where('$query.id', '=', 10).select('$query.userId')),
+                ),
+            ).resolves.toEqual([1]);
+        });
+
+        it('tells a column of the list from one of the same name of a joined table', async () => {
+            await expect(
+                readableSpaces((eb, [members]) =>
+                    eb.exists(
+                        members
+                            .query()
+                            .innerJoin('User', 'User.id', '$query.userId')
+                            .where('$query.id', '=', 10)
+                            .where('User.id', '=', 1)
+                            .select('$query.id'),
+                    ),
+                ),
+            ).resolves.toEqual([1]);
+        });
+
+        it('selects the list under a given alias', async () => {
+            await expect(
+                readableSpaces((eb, [members]) =>
+                    eb.exists(
+                        members
+                            .query('m')
+                            .innerJoin('User as u', 'u.id', 'm.userId')
+                            .where('m.id', '=', 20)
+                            .where('u.name', '=', 'bob')
+                            .select('m.id'),
+                    ),
+                ),
+            ).resolves.toEqual([2]);
+        });
+
+        it('joins the table of the list model itself', async () => {
+            // the list's rows and the model's table are different things under different names:
+            // a space is readable if one of its members is also a member of space 1
+            await expect(
+                readableSpaces((eb, [members]) =>
+                    eb.exists(
+                        members
+                            .query()
+                            .innerJoin('Membership', 'Membership.userId', '$query.userId')
+                            .where('Membership.spaceId', '=', 1)
+                            .select('$query.id'),
+                    ),
+                ),
+            ).resolves.toEqual([1]);
+        });
+
+        it('uses two queries of the same list under different aliases', async () => {
+            // no pair of different memberships in a space
+            await expect(
+                readableSpaces((eb, [members]) =>
+                    eb.not(
+                        eb.exists(
+                            members
+                                .query('a')
+                                .innerJoin(members.query('b').selectAll('b').as('b'), (join: any) =>
+                                    join.onRef('a.id', '!=', 'b.id'),
+                                )
+                                .select('a.id'),
+                        ),
+                    ),
+                ),
+            ).resolves.toEqual([1, 2]);
+        });
+
+        it('leaves a column shared with a joined table ambiguous when not qualified', async () => {
+            await expect(
+                readableSpaces((eb, [members]) =>
+                    eb.exists(
+                        members.query().innerJoin('User', 'User.id', 'userId').where('id', '=', 10).select('userId'),
+                    ),
+                ),
+            ).rejects.toThrow(/ambiguous/i);
+        });
+
+        it('rejects a model name or a reserved name as the alias', async () => {
+            await expect(
+                readableSpaces((eb, [members]) => eb.exists(members.query('Membership').select('id'))),
+            ).rejects.toThrow(`"Membership" can't be used as the alias of a model list's query`);
+            await expect(
+                readableSpaces((eb, [members]) => eb.exists(members.query('$$_x').select('id'))),
+            ).rejects.toThrow(`"$$_x" can't be used as the alias of a model list's query`);
+            await expect(readableSpaces((eb, [members]) => eb.exists(members.query('').select('id')))).rejects.toThrow(
+                `can't be used as the alias of a model list's query`,
+            );
+        });
+    });
+
+    describe('the row the policy is evaluated for', () => {
+        const treeSchema = `
+            function hasMarked(children: Node[]): Boolean
+            function hasOtherChild(children: Node[], node: Node): Boolean
+            function levelTaken(level: Int): Boolean
+
+            model Node {
+                id       Int     @id
+                level    Int
+                parent   Node?   @relation('tree', fields: [parentId], references: [id])
+                parentId Int?
+                children Node[]  @relation('tree')
+                RULE
+            }
+            `;
+
+        // node 1 (level 0) has child 2 (level 1); node 3 (level 1) has child 4 (level 0)
+        async function readableNodes(rule: string, functions: Record<string, (eb: any, args: any[]) => any>) {
+            const db = await createPolicyTestClient(treeSchema.replace('RULE', rule), { functions } as any);
+            const raw = db.$unuseAll();
+            await raw.node.create({ data: { id: 1, level: 0 } });
+            await raw.node.create({ data: { id: 2, level: 1, parentId: 1 } });
+            await raw.node.create({ data: { id: 3, level: 1 } });
+            await raw.node.create({ data: { id: 4, level: 0, parentId: 3 } });
+            try {
+                return ids(await db.node.findMany());
+            } finally {
+                // lets the next client of the same test recreate the database
+                await db.$disconnect();
+            }
+        }
+
+        it('reads the columns of a list of the same model as the row, not the row', async () => {
+            const rule = `@@allow('read', hasMarked(children))`;
+            await expect(
+                readableNodes(rule, {
+                    hasMarked: (eb, [children]) =>
+                        eb.exists(children.query().where('$query.level', '=', 1).select('$query.id')),
+                }),
+            ).resolves.toEqual([1]);
+            await expect(
+                readableNodes(rule, {
+                    hasMarked: (eb, [children]) => eb.exists(children.query().where('level', '=', 1).select('id')),
+                }),
+            ).resolves.toEqual([1]);
+        });
+
+        it('reads the row through a handle inside a query of a list of the same model', async () => {
+            // a child at another level than the node itself
+            await expect(
+                readableNodes(`@@allow('read', hasOtherChild(children, this))`, {
+                    hasOtherChild: (eb, [children, node]) =>
+                        eb.exists(
+                            children.query().where('$query.level', '!=', node.field('level')).select('$query.id'),
+                        ),
+                }),
+            ).resolves.toEqual([1, 3]);
+            // a child at the same level as the node itself
+            await expect(
+                readableNodes(`@@allow('read', hasOtherChild(children, this))`, {
+                    hasOtherChild: (eb, [children, node]) =>
+                        eb.exists(children.query().where('$query.level', '=', node.field('level')).select('$query.id')),
+                }),
+            ).resolves.toEqual([]);
+        });
+
+        // The row being checked is referred to by its table's name, so a query that needs the same
+        // table again has to give it an alias.
+
+        it('joins the table of the row under an alias into a query of its list', async () => {
+            const rule = `@@allow('read', hasMarked(children))`;
+            // an alias sets them apart: a child at level 1 whose parent is at level 0
+            await expect(
+                readableNodes(rule, {
+                    hasMarked: (eb, [children]) =>
+                        eb.exists(
+                            children
+                                .query()
+                                .innerJoin('Node as parent', 'parent.id', '$query.parentId')
+                                .where('$query.level', '=', 1)
+                                .where('parent.level', '=', 0)
+                                .select('$query.id'),
+                        ),
+                }),
+            ).resolves.toEqual([1]);
+        });
+
+        it('joins the table of the row under an alias into a query of its list selected as a subquery', async () => {
+            // a list with a mapped enum is selected in a subquery
+            async function readableSpaces(spaceTable: string, spaceId: string) {
+                const db = await createPolicyTestClient(
+                    `
+                    enum Kind {
+                        A @map('a')
+                        B @map('b')
+                    }
+
+                    function hasKind(items: Item[]): Boolean
+
+                    model Space {
+                        id    Int    @id
+                        items Item[]
+                        @@allow('read', hasKind(items))
+                    }
+
+                    model Item {
+                        id      Int   @id
+                        kind    Kind
+                        space   Space @relation(fields: [spaceId], references: [id])
+                        spaceId Int
+                        @@allow('all', true)
+                    }
+                    `,
+                    {
+                        functions: {
+                            hasKind: (eb: any, [items]: any[]) =>
+                                eb.exists(
+                                    items
+                                        .query()
+                                        .innerJoin(spaceTable, spaceId, '$query.spaceId')
+                                        .where('$query.kind', '=', 'A')
+                                        .select('$query.id'),
+                                ),
+                        },
+                    } as any,
+                );
+                const raw = db.$unuseAll();
+                await raw.space.createMany({ data: [{ id: 1 }, { id: 2 }] });
+                await raw.item.createMany({
+                    data: [
+                        { id: 1, kind: 'A', spaceId: 1 },
+                        { id: 2, kind: 'B', spaceId: 2 },
+                    ],
+                });
+                try {
+                    return ids(await db.space.findMany());
+                } finally {
+                    await db.$disconnect();
+                }
+            }
+
+            await expect(readableSpaces('Space as s', 's.id')).resolves.toEqual([1]);
+        });
+
+        it('reads the row through a handle next to its table joined under an alias', async () => {
+            const rule = `@@allow('read', hasOtherChild(children, this))`;
+            await expect(
+                readableNodes(rule, {
+                    hasOtherChild: (eb, [children, node]) =>
+                        eb.exists(
+                            children
+                                .query()
+                                .innerJoin('Node as parent', 'parent.id', '$query.parentId')
+                                .where('$query.level', '!=', node.field('level'))
+                                .where('parent.level', '=', node.field('level'))
+                                .select('$query.id'),
+                        ),
+                }),
+            ).resolves.toEqual([1, 3]);
+        });
+
+        it('reads a scalar argument of the row inside a query of its table under an alias', async () => {
+            // nodes that some other node is at a higher level than
+            await expect(
+                readableNodes(`@@allow('read', levelTaken(level))`, {
+                    levelTaken: (eb, [level]) =>
+                        eb.exists(eb.selectFrom('Node as n').where('n.level', '>', level).select('n.id')),
+                }),
+            ).resolves.toEqual([1, 4]);
+        });
+
+        it('reads the row when the list is reached through relations back to its model', async () => {
+            const db = await createPolicyTestClient(
+                `
+                function ownerHasAnother(spaces: Space[], space: Space): Boolean
+
+                model User {
+                    id     Int     @id
+                    spaces Space[]
+                    @@allow('all', true)
+                }
+
+                model Space {
+                    id      Int  @id
+                    owner   User @relation(fields: [ownerId], references: [id])
+                    ownerId Int
+                    @@allow('read', ownerHasAnother(owner.spaces, this))
+                }
+                `,
+                {
+                    functions: {
+                        ownerHasAnother: (eb: any, [spaces, space]: any[]) =>
+                            eb.exists(spaces.query().where('$query.id', '!=', space.field('id')).select('$query.id')),
+                    },
+                } as any,
+            );
+            const raw = db.$unuseAll();
+            await raw.user.createMany({ data: [{ id: 1 }, { id: 2 }] });
+            await raw.space.createMany({
+                data: [
+                    { id: 1, ownerId: 1 },
+                    { id: 2, ownerId: 1 },
+                    { id: 3, ownerId: 2 },
+                ],
+            });
+            expect(ids(await db.space.findMany())).toEqual([1, 2]);
+        });
+
+        it('reads the row through a handle inside a query of a list from auth()', async () => {
+            const db = await createPolicyTestClient(
+                `
+                type Auth {
+                    id          Int
+                    memberships Membership[]
+                    @@auth
+                }
+
+                function sharesName(members: Membership[], user: User): Boolean
+
+                model User {
+                    id          Int          @id
+                    name        String
+                    memberships Membership[]
+                    @@allow('read', sharesName(auth().memberships, this))
+                }
+
+                model Membership {
+                    id     Int  @id
+                    user   User @relation(fields: [userId], references: [id])
+                    userId Int
+                    @@allow('all', true)
+                }
+                `,
+                {
+                    functions: {
+                        // the auth user has a membership whose user is named like the row
+                        sharesName: (eb: any, [members, user]: any[]) =>
+                            eb.exists(
+                                members
+                                    .query()
+                                    .innerJoin('User as u', 'u.id', '$query.userId')
+                                    .where('u.name', '=', user.field('name'))
+                                    .select('$query.id'),
+                            ),
+                    },
+                } as any,
+            );
+            const raw = db.$unuseAll();
+            await raw.user.createMany({
+                data: [
+                    { id: 1, name: 'a' },
+                    { id: 2, name: 'b' },
+                    { id: 3, name: 'a' },
+                ],
+            });
+            const authDb = db.$setAuth({ id: 9, memberships: [{ id: 1, userId: 1 }] });
+            expect(ids(await authDb.user.findMany())).toEqual([1, 3]);
+            expect(ids(await db.user.findMany())).toEqual([]);
+        });
+    });
+
+    describe('mapped names', () => {
+        it('keeps the columns of a list apart from mapped fields of the row with the same name', async () => {
+            const db = await createPolicyTestClient(
+                `
+                enum Kind {
+                    A @map('a')
+                    B @map('b')
+                }
+
+                function hasItem(items: Item[], title: String): Boolean
+                function hasKind(items: Item[]): Boolean
+
+                model Space {
+                    id    Int    @id @map('space_id')
+                    title String @map('space_title')
+                    kind  Kind   @map('space_kind')
+                    items Item[]
+                    @@allow('read', hasItem(items, 'x') && hasKind(items))
+                    @@map('spaces')
+                }
+
+                model Item {
+                    id      Int    @id @map('item_id')
+                    title   String @map('item_title')
+                    kind    Kind
+                    space   Space  @relation(fields: [spaceId], references: [id])
+                    spaceId Int    @map('space_ref')
+                    @@allow('all', true)
+                    @@map('items')
+                }
+                `,
+                {
+                    functions: {
+                        hasItem: (eb: any, [items, title]: any[]) =>
+                            eb.exists(items.query().where('title', '=', title).select(['id', 'spaceId'])),
+                        hasKind: (eb: any, [items]: any[]) =>
+                            eb.exists(
+                                items
+                                    .query()
+                                    .innerJoin('Space as s', 's.id', '$query.spaceId')
+                                    .where('$query.kind', '=', 'A')
+                                    .where('s.kind', '=', 'B')
+                                    .select('$query.id'),
+                            ),
+                    },
+                } as any,
+            );
+            const raw = db.$unuseAll();
+            // space 1 (kind B) has an item titled x of kind A
+            await raw.space.create({ data: { id: 1, title: 's1', kind: 'B' } });
+            await raw.item.create({ data: { id: 1, title: 'x', kind: 'A', spaceId: 1 } });
+            // space 2 is itself titled x and of kind B, and its item of kind A isn't titled x
+            await raw.space.create({ data: { id: 2, title: 'x', kind: 'B' } });
+            await raw.item.create({ data: { id: 2, title: 'y', kind: 'A', spaceId: 2 } });
+            // space 3 has an item titled x, but is of the same kind A as the item:
+            // enum values are member names on both the list and the joined table
+            await raw.space.create({ data: { id: 3, title: 's3', kind: 'A' } });
+            await raw.item.create({ data: { id: 3, title: 'x', kind: 'A', spaceId: 3 } });
+            expect(ids(await db.space.findMany())).toEqual([1]);
+        });
+
+        it('maps the columns of a list selected from its table', async () => {
+            const db = await createPolicyTestClient(
+                `
+                function hasItem(items: Item[], title: String): Boolean
+
+                model Space {
+                    id    Int    @id @map('space_id')
+                    title String @map('space_title')
+                    items Item[]
+                    @@allow('read', hasItem(items, 'x'))
+                    @@map('spaces')
+                }
+
+                model Item {
+                    id      Int    @id @map('item_id')
+                    title   String @map('item_title')
+                    space   Space  @relation(fields: [spaceId], references: [id])
+                    spaceId Int    @map('space_ref')
+                    @@allow('all', true)
+                    @@map('items')
+                }
+                `,
+                {
+                    functions: {
+                        hasItem: (eb: any, [items, title]: any[]) =>
+                            eb.exists(
+                                items
+                                    .query()
+                                    .innerJoin('Space as s', 's.id', '$query.spaceId')
+                                    .where('$query.title', '=', title)
+                                    .whereRef('s.title', '!=', '$query.title')
+                                    .select(['$query.id', 'spaceId']),
+                            ),
+                    },
+                } as any,
+            );
+            const raw = db.$unuseAll();
+            // space 1 has an item titled x; space 2 is itself titled x and has an item that isn't
+            await raw.space.create({ data: { id: 1, title: 's1' } });
+            await raw.space.create({ data: { id: 2, title: 'x' } });
+            await raw.item.create({ data: { id: 1, title: 'x', spaceId: 1 } });
+            await raw.item.create({ data: { id: 2, title: 'y', spaceId: 2 } });
+            expect(ids(await db.space.findMany())).toEqual([1]);
+        });
+
+        it('names the columns of a list of a delegate model by its fields', async () => {
+            const db = await createPolicyTestClient(
+                `
+                function hasAsset(assets: Video[], title: String): Boolean
+
+                model Owner {
+                    id     Int     @id
+                    title  String  @map('owner_title')
+                    videos Video[]
+                    @@allow('read', hasAsset(videos, 'x'))
+                }
+
+                model Asset {
+                    id    Int    @id
+                    title String @map('asset_title')
+                    type  String
+                    @@delegate(type)
+                    @@allow('all', true)
+                }
+
+                model Video extends Asset {
+                    url     String
+                    owner   Owner  @relation(fields: [ownerId], references: [id])
+                    ownerId Int
+                }
+                `,
+                {
+                    functions: {
+                        hasAsset: (eb: any, [assets, title]: any[]) =>
+                            eb.exists(
+                                assets
+                                    .query()
+                                    .innerJoin('Asset as a', 'a.id', '$query.id')
+                                    .where('$query.title', '=', title)
+                                    .whereRef('a.title', '=', '$query.title')
+                                    .select(['$query.id', '$query.url']),
+                            ),
+                    },
+                } as any,
+            );
+            const raw = db.$unuseAll();
+            await raw.owner.create({ data: { id: 1, title: 'o1' } });
+            await raw.owner.create({ data: { id: 2, title: 'x' } });
+            await raw.video.create({ data: { id: 1, title: 'x', url: 'u1', ownerId: 1 } });
+            await raw.video.create({ data: { id: 2, title: 'y', url: 'u2', ownerId: 2 } });
+            expect(ids(await db.owner.findMany())).toEqual([1]);
+        });
     });
 });

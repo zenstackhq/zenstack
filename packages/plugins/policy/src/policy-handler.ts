@@ -804,8 +804,8 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
 
             protected override visitCall(e: CallExpression): void {
                 if (e.args?.some((arg) => isBeforeInvocation(arg))) {
-                    // `before()` passed to a custom function as a whole: which fields are read is up to
-                    // the function's implementation, so all of them are loaded
+                    // `before()` is passed to a custom function as a whole. We can't know which
+                    // fields the implementation reads, so load all of them.
                     allFields.forEach((f) => fields.add(f.name));
                 }
                 super.visitCall(e);

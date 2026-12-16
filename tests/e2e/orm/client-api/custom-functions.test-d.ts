@@ -26,6 +26,19 @@ describe('Custom function typing tests', () => {
         });
     });
 
+    it('gives the implementation a context of the client, the model and the operation', () => {
+        defineFunctions({
+            isShort: (eb, _args, ctx) => {
+                expectTypeOf(ctx.model).toBeString();
+                expectTypeOf(ctx.client.$auth).not.toBeNever();
+                expectTypeOf<keyof typeof ctx>().toEqualTypeOf<'client' | 'model' | 'operation'>();
+                // @ts-expect-error the row is read through arguments
+                void ctx.modelAlias;
+                return eb.lit(true);
+            },
+        });
+    });
+
     it('accepts no implementation when the schema declares no function', () => {
         expectTypeOf<ClientOptions<typeof basicSchema>['functions']>().toEqualTypeOf<undefined>();
         // a schema that isn't a concrete one takes any function
@@ -82,14 +95,26 @@ describe('Custom function typing tests', () => {
         defineFunctions({
             hasMember: (eb, [members, meta]) => {
                 expectTypeOf(members).toEqualTypeOf<FunctionModelListArg<Schema, 'Membership'>>();
-                expectTypeOf(members.query()).toMatchTypeOf<SelectQueryBuilder<any, 'Membership', {}>>();
+                expectTypeOf(members.query()).toMatchTypeOf<SelectQueryBuilder<any, '$query', {}>>();
+                expectTypeOf(members.query('m')).toMatchTypeOf<SelectQueryBuilder<any, 'm', {}>>();
                 expectTypeOf(meta).toEqualTypeOf<Expression<unknown>>();
 
                 // @ts-expect-error not a column of the model
                 members.query().where('nonexistent', '=', 1);
 
-                // other models can be joined
-                members.query().innerJoin('User', 'User.id', 'userId').select('User.id');
+                // the rows are referred to by the name they're selected under
+                members.query().where('$query.userId', '=', 1).select('$query.id');
+                members.query('m').where('m.userId', '=', 1).select('m.id');
+
+                // @ts-expect-error not by the model's name
+                members.query().where('Membership.userId', '=', 1);
+
+                // @ts-expect-error a model's name can't be the alias
+                members.query('Membership');
+
+                // other models can be joined, the list's own included
+                members.query().innerJoin('User', 'User.id', '$query.userId').select('User.id');
+                members.query().innerJoin('Membership', 'Membership.userId', '$query.userId').select('Membership.id');
 
                 return eb.exists(members.query().where('userId', '=', 1).select('id'));
             },

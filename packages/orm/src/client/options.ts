@@ -403,8 +403,8 @@ export type FunctionsOptions<Schema extends SchemaDef> = Schema extends {
     ? {
           [Key in GetFunctionNames<Schema>]?: FunctionHandler<Schema, Key>;
       }
-    : // no implementation can be given when the schema declares no function, unless the schema
-      // isn't a concrete one
+    : // A schema that declares no function accepts no implementation. The generic `SchemaDef`
+      // (not a concrete schema) accepts any.
       string extends GetModels<Schema>
       ? Record<string, ZModelFunction<Schema>>
       : never;
