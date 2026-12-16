@@ -111,6 +111,10 @@ describe('Custom function typing tests', () => {
 
                 // @ts-expect-error a model's name can't be the alias
                 members.query('Membership');
+                // @ts-expect-error in any casing
+                members.query('membership');
+                // @ts-expect-error the alias in the type has to be the one passed
+                members.query<'m'>();
 
                 // other models can be joined, the list's own included
                 members.query().innerJoin('User', 'User.id', '$query.userId').select('User.id');

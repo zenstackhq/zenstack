@@ -187,7 +187,9 @@ export default class FunctionInvocationValidator implements AstValidator<Express
             if (isEnum(dstRef?.ref)) {
                 // A list literal's type comes from its first item only, so check every item here.
                 // An empty literal passes: it has no items to check.
-                if (arg.value.items.some((item) => item.$resolvedType?.decl !== dstRef.ref)) {
+                if (
+                    arg.value.items.some((item) => item.$resolvedType?.decl !== dstRef.ref || item.$resolvedType?.array)
+                ) {
                     accept('error', `argument is not assignable to parameter`, { node: arg });
                     return false;
                 }

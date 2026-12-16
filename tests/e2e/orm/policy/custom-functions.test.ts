@@ -820,6 +820,48 @@ describe('custom function tests', () => {
         expect(received.client.$schema).toBeDefined();
     });
 
+    it('passes the model in scope inside a collection predicate', async () => {
+        const models: string[] = [];
+        const db = await createPolicyTestClient(
+            `
+            function isActive(active: Int): Boolean
+
+            model Doc {
+                id      Int      @id
+                members Member[]
+                @@allow('read', members?[isActive(active)])
+            }
+
+            model Member {
+                id     Int @id
+                active Int
+                doc    Doc @relation(fields: [docId], references: [id])
+                docId  Int
+                @@allow('all', true)
+            }
+            `,
+            {
+                functions: {
+                    isActive: (eb: any, [active]: any[], ctx: any) => {
+                        models.push(ctx.model);
+                        return eb(active, '=', 1);
+                    },
+                },
+            } as any,
+        );
+        const raw = db.$unuseAll();
+        await raw.doc.createMany({ data: [{ id: 1 }, { id: 2 }] });
+        await raw.member.createMany({
+            data: [
+                { id: 1, active: 1, docId: 1 },
+                { id: 2, active: 0, docId: 2 },
+            ],
+        });
+        expect((await db.doc.findMany()).map((d: any) => d.id)).toEqual([1]);
+        expect(models.length).toBeGreaterThan(0);
+        expect(new Set(models)).toEqual(new Set(['Member']));
+    });
+
     it('reports a function without an implementation', async () => {
         const db = await createPolicyTestClient(
             `
@@ -2125,6 +2167,8 @@ describe('Custom function list queries and name scoping', () => {
                                     .query()
                                     .innerJoin('User as u', 'u.id', '$query.userId')
                                     .where('u.name', '=', user.field('name'))
+                                    // `id` of the membership, not of the joined user
+                                    .where('$query.id', '=', 7)
                                     .select('$query.id'),
                             ),
                     },
@@ -2136,9 +2180,17 @@ describe('Custom function list queries and name scoping', () => {
                     { id: 1, name: 'a' },
                     { id: 2, name: 'b' },
                     { id: 3, name: 'a' },
+                    { id: 7, name: 'c' },
                 ],
             });
-            const authDb = db.$setAuth({ id: 9, memberships: [{ id: 1, userId: 1 }] });
+            // membership 7 is of user 1 ('a'); membership 8 is of user 2 ('b'), and is filtered out
+            const authDb = db.$setAuth({
+                id: 9,
+                memberships: [
+                    { id: 7, userId: 1 },
+                    { id: 8, userId: 2 },
+                ],
+            });
             expect(ids(await authDb.user.findMany())).toEqual([1, 3]);
             expect(ids(await db.user.findMany())).toEqual([]);
         });

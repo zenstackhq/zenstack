@@ -3092,10 +3092,18 @@ export type FunctionModelListArg<Schema extends SchemaDef, Model extends GetMode
      * @param alias A custom alias for the rows, e.g. to use two lists in one query. It can't be a
      * model name.
      */
-    query<Alias extends string = '$query'>(
-        alias?: Alias extends GetModels<Schema> ? never : Alias,
-    ): SelectQueryBuilder<ToKyselySchema<Schema> & { [Key in Alias]: ToKyselyModelRows<Schema, Model> }, Alias, {}>;
+    query(): FunctionModelListQuery<Schema, Model, '$query'>;
+    query<Alias extends string>(
+        // model names are matched ignoring case, like the runtime check
+        alias: Lowercase<Alias> extends Lowercase<GetModels<Schema>> ? never : Alias,
+    ): FunctionModelListQuery<Schema, Model, Alias>;
 };
+
+type FunctionModelListQuery<
+    Schema extends SchemaDef,
+    Model extends GetModels<Schema>,
+    Alias extends string,
+> = SelectQueryBuilder<ToKyselySchema<Schema> & { [Key in Alias]: ToKyselyModelRows<Schema, Model> }, Alias, {}>;
 
 type MapFunctionParam<Schema extends SchemaDef, Param> = Param extends { type: infer Type extends string }
     ? Type extends GetModels<Schema>
@@ -3144,6 +3152,16 @@ export type FunctionHandlerContext<Schema extends SchemaDef> = Pick<
     ZModelFunctionContext<Schema>,
     'client' | 'model' | 'operation'
 >;
+
+/**
+ * Signature of the implementation of a custom function when the schema's type isn't known, so its
+ * arguments can't be typed.
+ */
+export type UntypedFunctionHandler<Schema extends SchemaDef> = (
+    eb: ExpressionBuilder<ToKyselySchema<Schema>, keyof ToKyselySchema<Schema>>,
+    args: any[],
+    context: FunctionHandlerContext<Schema>,
+) => Expression<unknown>;
 
 // #endregion
 

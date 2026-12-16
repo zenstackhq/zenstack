@@ -20,6 +20,7 @@ import type {
     GetFunctionNames,
     GetProcedureNames,
     ProcedureHandlerFunc,
+    UntypedFunctionHandler,
 } from './crud-types';
 import type { BaseCrudDialect } from './crud/dialects/base-dialect';
 import type { AllCrudOperations } from './crud/operations/base';
@@ -406,7 +407,7 @@ export type FunctionsOptions<Schema extends SchemaDef> = Schema extends {
     : // A schema that declares no function accepts no implementation. The generic `SchemaDef`
       // (not a concrete schema) accepts any.
       string extends GetModels<Schema>
-      ? Record<string, ZModelFunction<Schema>>
+      ? Record<string, UntypedFunctionHandler<Schema>>
       : never;
 
 export type HasProcedures<Schema extends SchemaDef> = Schema extends {

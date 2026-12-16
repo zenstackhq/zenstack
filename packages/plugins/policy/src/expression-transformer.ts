@@ -816,6 +816,7 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
 
         const functionContext = {
             client: this.client,
+            // the model in scope: inside a collection predicate, it's the model of the items
             model: context.modelOrType as GetModels<Schema>,
             operation: context.operation,
         };

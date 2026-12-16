@@ -371,6 +371,13 @@ describe('Custom function tests', () => {
         );
     });
 
+    it('rejects a list for an enum list parameter with a nested list', async () => {
+        await loadSchemaWithError(
+            withDocument(`function hasRoles(roles: Role[]): Boolean`, `@@allow('read', hasRoles([[ADMIN]]))`),
+            'argument is not assignable to parameter',
+        );
+    });
+
     it('rejects an array literal for a model list parameter', async () => {
         await loadSchemaWithError(
             withDocument(`function hasUser(users: User[]): Boolean`, `@@allow('read', hasUser([auth()]))`),
