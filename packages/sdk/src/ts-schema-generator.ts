@@ -11,6 +11,8 @@ import {
     DataModelAttribute,
     Enum,
     Expression,
+    FunctionDecl,
+    FunctionParam,
     InvocationExpr,
     isArrayExpr,
     isBinaryExpr,
@@ -20,6 +22,7 @@ import {
     isDataSource,
     isEnum,
     isEnumField,
+    isFunctionDecl,
     isInvocationExpr,
     isLiteralExpr,
     isMemberAccessExpr,
@@ -32,6 +35,7 @@ import {
     LiteralExpr,
     MemberAccessExpr,
     Procedure,
+    ProcedureParam,
     ReferenceExpr,
     TypeDef,
     UnaryExpr,
@@ -282,6 +286,20 @@ export class TsSchemaGenerator {
                     undefined,
                     undefined,
                     this.createAsConst(this.createProceduresObject(procedures)),
+                ),
+            );
+        }
+
+        // custom functions
+        const functions = model.declarations.filter(isFunctionDecl);
+        if (functions.length > 0) {
+            members.push(
+                ts.factory.createPropertyDeclaration(
+                    undefined,
+                    'functions',
+                    undefined,
+                    undefined,
+                    this.createAsConst(this.createFunctionsObject(functions)),
                 ),
             );
         }
@@ -550,7 +568,7 @@ export class TsSchemaGenerator {
     }
 
     // Emits the `params` metadata for a parameterized computed field. Shape mirrors
-    // `ProcedureParam` (`Record<string, { name; type; array?; optional? }>`). It is read at
+    // `ParamDef` (`Record<string, { name; type; array?; optional? }>`). It is read at
     // runtime (to forward args), by the zod input-validation factory, and by the ORM types that
     // derive the query-time `args` and the implementation signature from it.
     private createFieldParamsObject(params: DataFieldParam[]) {
@@ -1215,26 +1233,54 @@ export class TsSchemaGenerator {
         );
     }
 
-    private createProcedureObject(proc: Procedure) {
-        const params = ts.factory.createObjectLiteralExpression(
-            proc.params.map((param) =>
+    private createParamObject(param: ProcedureParam | FunctionParam) {
+        return ts.factory.createObjectLiteralExpression([
+            ts.factory.createPropertyAssignment('name', ts.factory.createStringLiteral(param.name)),
+            ...(param.optional ? [ts.factory.createPropertyAssignment('optional', ts.factory.createTrue())] : []),
+            ...(param.type.array ? [ts.factory.createPropertyAssignment('array', ts.factory.createTrue())] : []),
+            ts.factory.createPropertyAssignment(
+                'type',
+                ts.factory.createStringLiteral(param.type.type ?? param.type.reference!.$refText),
+            ),
+        ]);
+    }
+
+    private createFunctionsObject(functions: FunctionDecl[]) {
+        return ts.factory.createObjectLiteralExpression(
+            functions.map((func) =>
                 ts.factory.createPropertyAssignment(
-                    param.name,
-                    ts.factory.createObjectLiteralExpression([
-                        ts.factory.createPropertyAssignment('name', ts.factory.createStringLiteral(param.name)),
-                        ...(param.optional
-                            ? [ts.factory.createPropertyAssignment('optional', ts.factory.createTrue())]
-                            : []),
-                        ...(param.type.array
-                            ? [ts.factory.createPropertyAssignment('array', ts.factory.createTrue())]
-                            : []),
-                        ts.factory.createPropertyAssignment(
-                            'type',
-                            ts.factory.createStringLiteral(param.type.type ?? param.type.reference!.$refText),
-                        ),
-                    ]),
+                    func.name,
+                    ts.factory.createObjectLiteralExpression(
+                        [
+                            // parameters are positional, so they're kept as an ordered list
+                            ts.factory.createPropertyAssignment(
+                                'params',
+                                ts.factory.createArrayLiteralExpression(
+                                    func.params.map((param) => this.createParamObject(param)),
+                                    true,
+                                ),
+                            ),
+                            ts.factory.createPropertyAssignment(
+                                'returnType',
+                                ts.factory.createStringLiteral(
+                                    func.returnType.type ?? func.returnType.reference!.$refText,
+                                ),
+                            ),
+                            ...(func.returnType.array
+                                ? [ts.factory.createPropertyAssignment('returnArray', ts.factory.createTrue())]
+                                : []),
+                        ],
+                        true,
+                    ),
                 ),
             ),
+            true,
+        );
+    }
+
+    private createProcedureObject(proc: Procedure) {
+        const params = ts.factory.createObjectLiteralExpression(
+            proc.params.map((param) => ts.factory.createPropertyAssignment(param.name, this.createParamObject(param))),
             true,
         );
 

@@ -17,6 +17,7 @@ import type {
     GetModels,
     LiteralExpression,
     MemberExpression,
+    ParamDef,
     UnaryExpression,
 } from '@zenstackhq/orm/schema';
 import {
@@ -32,15 +33,22 @@ import {
     AliasNode,
     BinaryOperationNode,
     ColumnNode,
+    createQueryId,
+    createSelectQueryBuilder,
+    type SelectQueryBuilder,
+    type SqlBool,
     expressionBuilder,
     ExpressionWrapper,
     FromNode,
     FunctionNode,
     IdentifierNode,
+    NOOP_QUERY_EXECUTOR,
     OperatorNode,
+    ParensNode,
     ReferenceNode,
     SelectionNode,
     SelectQueryNode,
+    sql,
     TableNode,
     UnaryOperationNode,
     ValueListNode,
@@ -561,7 +569,8 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
         this.ensureCollectionPredicateOperator(expr.op);
 
         const visitor = new SchemaUtils.MatchingExpressionVisitor((e) => ExpressionUtils.isThis(e));
-        if (!visitor.find(expr.right)) {
+        // functions are implemented as SQL, so a predicate calling one can't be evaluated directly
+        if (!visitor.find(expr.right) && !this.callsSqlFunction(expr.right)) {
             // right side only refers to the value tree, evaluate directly as an optimization
             const value = new ExpressionEvaluator().evaluate(expr, {
                 auth: this.auth,
@@ -757,10 +766,11 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
                 .toOperationNode();
         } else {
             const transformed = this.dialect.transformInput(value, type, false) ?? null;
-            if (typeof transformed !== 'string') {
-                // simple non-string primitives can be immediate values
+            if (transformed === null || (typeof transformed !== 'string' && typeof transformed !== 'object')) {
+                // null and simple non-string primitives can be immediate values
                 return ValueNode.createImmediate(transformed);
             } else {
+                // strings, and values like binary data that can't be written into the SQL text
                 return ValueNode.create(transformed);
             }
         }
@@ -783,29 +793,65 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
 
     private transformCall(expr: CallExpression, context: ExpressionTransformerContext) {
         const func = this.getFunctionImpl(expr.function);
+        const customFuncDef = this.getOwn(this.schema.functions, expr.function);
         if (!func) {
-            throw createUnsupportedError(`Function not implemented: ${expr.function}`);
+            throw createUnsupportedError(
+                customFuncDef
+                    ? `Custom function "${expr.function}" is declared in the schema but doesn't have an implementation. ` +
+                          `Please provide one in the "functions" option of the client.`
+                    : `Function not implemented: ${expr.function}`,
+            );
         }
-        // array functions compare elements, so enum fields are compared by member names like in `_binary`
-        const compares = ['has', 'hasSome', 'hasEvery'].includes(expr.function);
-        const args = (expr.args ?? []).map((arg) => this.transformCallArg(arg, context, compares));
-        return func(this.eb, args, {
+
+        let args: unknown[];
+        if (customFuncDef) {
+            args = (expr.args ?? []).map((arg, i) =>
+                this.transformCustomFunctionArg(arg, customFuncDef.params[i], context),
+            );
+        } else {
+            // array functions compare elements, so enum fields are compared by member names like in `_binary`
+            const compares = ['has', 'hasSome', 'hasEvery'].includes(expr.function);
+            args = (expr.args ?? []).map((arg) => this.transformCallArg(arg, context, compares));
+        }
+
+        const functionContext = {
             client: this.client,
-            dialect: this.dialect,
+            // the model in scope: inside a collection predicate, it's the model of the items
             model: context.modelOrType as GetModels<Schema>,
-            modelAlias: context.alias ?? context.modelOrType,
             operation: context.operation,
-        });
+        };
+        const result = func(
+            this.eb,
+            args as Parameters<ZModelFunction<Schema>>[1],
+            {
+                ...functionContext,
+                // Custom functions don't get `dialect` or `modelAlias`: they read the current row
+                // through their arguments.
+                ...(customFuncDef ? {} : { dialect: this.dialect, modelAlias: context.alias ?? context.modelOrType }),
+            } as Parameters<ZModelFunction<Schema>>[2],
+        );
+
+        if (customFuncDef) {
+            const node = result.toOperationNode();
+            // Wrap the result in parentheses so that operator precedence can't change its meaning
+            // when it's combined with the rest of the policy, e.g. `a OR b` followed by `AND c`.
+            // Plain values are left unwrapped: constant `true`/`false` rules are detected from them.
+            return new ExpressionWrapper(ValueNode.is(node) || ParensNode.is(node) ? node : ParensNode.create(node));
+        }
+        return result;
     }
 
     private getFunctionImpl(functionName: string) {
-        // check built-in functions
-        let func = this.clientOptions.functions?.[functionName];
+        // check built-in functions and implementations of custom functions
+        let func = this.getOwn(
+            this.clientOptions.functions as Record<string, ZModelFunction<Schema>> | undefined,
+            functionName,
+        );
         if (!func) {
             // check plugins
             for (const plugin of this.clientOptions.plugins ?? []) {
-                if (plugin.functions?.[functionName]) {
-                    func = plugin.functions[functionName] as unknown as ZModelFunction<Schema>;
+                func = this.getOwn(plugin.functions, functionName) as unknown as ZModelFunction<Schema> | undefined;
+                if (func) {
                     break;
                 }
             }
@@ -813,12 +859,22 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
         return func;
     }
 
+    // whether the type is a custom type whose values are JSON objects
+    private isTypedJson(type: string) {
+        return QueryUtils.isTypeDef(this.schema, type) && !QueryUtils.isPrimitiveTypeDef(this.schema, type);
+    }
+
+    // looks up by name without reaching inherited members like `toString`
+    private getOwn<T>(map: Record<string, T> | undefined, name: string): T | undefined {
+        return map && Object.hasOwn(map, name) ? map[name] : undefined;
+    }
+
     private transformCallArg(
         arg: Expression,
         context: ExpressionTransformerContext,
         compared = false,
     ): OperandExpression<any> {
-        if (ExpressionUtils.isField(arg)) {
+        if (ExpressionUtils.isField(arg) && !context.contextValue) {
             // field references are passed as-is, without translating to joins, etc.
             const ref = this.eb.ref(arg.field);
             const fieldDef = QueryUtils.getField(this.schema, context.modelOrType, arg.field);
@@ -830,6 +886,474 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
             return new ExpressionWrapper(this.transform(arg, context));
         }
     }
+
+    // #region custom function arguments
+
+    // checks if the expression calls a function other than the few `ExpressionEvaluator` can evaluate
+    private callsSqlFunction(expr: Expression) {
+        return new SchemaUtils.MatchingExpressionVisitor(
+            (e) => ExpressionUtils.isCall(e) && !['auth', 'currentModel', 'currentOperation'].includes(e.function),
+        ).find(expr);
+    }
+
+    /**
+     * Transforms an argument of a custom function into what its implementation receives, as determined
+     * by the declared parameter type: a model is passed as a handle for reading the row's fields, a
+     * list of models as a handle for querying the rows, and anything else as a SQL expression.
+     */
+    private transformCustomFunctionArg(
+        arg: Expression,
+        param: ParamDef | undefined,
+        context: ExpressionTransformerContext,
+    ): unknown {
+        // drop the collection predicate settings of the enclosing expression
+        // eslint-disable-next-line @typescript-eslint/no-unused-vars
+        const { memberFilter, memberSelect, memberExists, memberAlias, ...argContext } = context;
+
+        if (param && QueryUtils.getModel(this.schema, param.type)) {
+            if (isBeforeInvocation(arg)) {
+                return this.makeBeforeModelArg(param.type, arg, argContext);
+            }
+            const valueSource = this.resolveValueSource(arg, argContext);
+            if (param.array) {
+                return valueSource
+                    ? this.makeValueListArg(param.type, valueSource.value)
+                    : this.makeRelationListArg(param.type, arg, argContext);
+            } else {
+                return valueSource
+                    ? this.makeValueModelArg(param.type, valueSource.value)
+                    : this.makeModelArg(param.type, arg, argContext);
+            }
+        }
+
+        if (param && this.isTypedJson(param.type)) {
+            // Custom type values are passed as JSON:
+            // - from `auth()`: a JSON parameter
+            // - from a field: the column, cast to JSON. The cast is needed when the row isn't read
+            //   from a table (the entity being created, `before()`), where the value is JSON text.
+            const valueSource = this.resolveValueSource(arg, argContext);
+            return valueSource
+                ? new ExpressionWrapper(this.transformJsonValue(valueSource.value))
+                : this.dialect.castJson(this.transformArgExpression(arg, argContext));
+        }
+
+        const objectType = this.resolveObjectType(arg, argContext);
+        if (objectType) {
+            // a model or custom type value needs a parameter declared with that type
+            throw createUnsupportedError(
+                param
+                    ? `A value of model or custom type "${objectType}" is passed to parameter "${param.name}" declared as "${param.type}". ` +
+                          `Declare the parameter with the model or custom type to receive it.`
+                    : `A value of model or custom type "${objectType}" is passed as an extra argument that the function doesn't declare.`,
+            );
+        }
+
+        if (param?.array && ExpressionUtils.isArray(arg) && arg.items.length === 0) {
+            // an empty list literal has no element type, so use the parameter's
+            return this.dialect.buildArrayValue([], param.type);
+        }
+
+        // Scalar arguments are compiled like any other policy expression: columns are qualified with
+        // their table, inherited fields are read from the delegate base table, and enum fields are
+        // converted to member names.
+        return this.transformArgExpression(arg, argContext);
+    }
+
+    // compiles an expression passed to a custom function
+    private transformArgExpression(expr: Expression, context: ExpressionTransformerContext) {
+        return new ExpressionWrapper(this.transform(expr, context));
+    }
+
+    // gets the model or (non-primitive) custom type that an expression evaluates to, if it does
+    private resolveObjectType(arg: Expression, context: ExpressionTransformerContext): string | undefined {
+        let type: string;
+        let members: string[];
+        if (ExpressionUtils.isThis(arg)) {
+            return context.thisType;
+        } else if (this.isAuthCall(arg)) {
+            return this.authType;
+        } else if (ExpressionUtils.isField(arg)) {
+            type = context.modelOrType;
+            members = [arg.field];
+        } else if (ExpressionUtils.isMember(arg)) {
+            if (ExpressionUtils.isThis(arg.receiver)) {
+                type = context.thisType;
+                members = arg.members;
+            } else if (this.isAuthCall(arg.receiver)) {
+                type = this.authType;
+                members = arg.members;
+            } else if (ExpressionUtils.isBinding(arg.receiver)) {
+                type = this.requireBindingScope(arg.receiver, context).type;
+                members = arg.members;
+            } else if (ExpressionUtils.isField(arg.receiver)) {
+                type = context.modelOrType;
+                members = [arg.receiver.field, ...arg.members];
+            } else {
+                return undefined;
+            }
+        } else {
+            return undefined;
+        }
+
+        for (const member of members) {
+            type = QueryUtils.requireField(this.schema, type, member).type;
+        }
+        return QueryUtils.getModel(this.schema, type) ||
+            (QueryUtils.isTypeDef(this.schema, type) && !QueryUtils.isPrimitiveTypeDef(this.schema, type))
+            ? type
+            : undefined;
+    }
+
+    /**
+     * Resolves an expression that is read from a plain value instead of from the database: `auth()`,
+     * its members, and fields of a value that a collection predicate is iterating. Returns `undefined`
+     * if the expression is read from the database.
+     */
+    private resolveValueSource(arg: Expression, context: ExpressionTransformerContext): { value: unknown } | undefined {
+        if (this.isAuthCall(arg)) {
+            return { value: this.auth };
+        }
+
+        if (ExpressionUtils.isField(arg)) {
+            return context.contextValue ? { value: context.contextValue[arg.field] } : undefined;
+        }
+
+        if (ExpressionUtils.isMember(arg)) {
+            let root: any;
+            if (this.isAuthCall(arg.receiver)) {
+                root = this.auth;
+            } else if (ExpressionUtils.isBinding(arg.receiver)) {
+                const scope = this.requireBindingScope(arg.receiver, context);
+                if (scope.value === undefined) {
+                    return undefined;
+                }
+                root = scope.value;
+            } else if (ExpressionUtils.isField(arg.receiver) && context.contextValue) {
+                root = context.contextValue[arg.receiver.field];
+            } else {
+                return undefined;
+            }
+            return { value: arg.members.reduce((curr, member) => curr?.[member], root) };
+        }
+
+        return undefined;
+    }
+
+    // appends a member to an expression that refers to a row
+    private appendMember(expr: Expression, member: string): Expression {
+        return ExpressionUtils.isMember(expr)
+            ? ExpressionUtils.member(expr.receiver, [...expr.members, member])
+            : ExpressionUtils.member(expr, [member]);
+    }
+
+    private requireCustomFunctionArgField(model: string, field: string, kind: 'field' | 'relation') {
+        const fieldDef = QueryUtils.getField(this.schema, model, field);
+        if (!fieldDef) {
+            throw createUnsupportedError(`Field "${field}" doesn't exist in model "${model}"`);
+        }
+        if (kind === 'field' && fieldDef.relation) {
+            throw createUnsupportedError(
+                `Field "${field}" of model "${model}" is a relation, use "relation('${field}')" to access it`,
+            );
+        }
+        if (kind === 'relation' && !fieldDef.relation) {
+            throw createUnsupportedError(
+                `Field "${field}" of model "${model}" is not a relation, use "field('${field}')" to access it`,
+            );
+        }
+        return fieldDef;
+    }
+
+    /**
+     * Makes the handle for a model-typed argument that is read from the database: `this`, a to-one
+     * relation, or a chain of those. Its fields are compiled the same way as member accesses.
+     */
+    private makeModelArg(model: string, expr: Expression, context: ExpressionTransformerContext) {
+        return {
+            model,
+            field: (name: string) => {
+                this.requireCustomFunctionArgField(model, name, 'field');
+                return this.transformArgExpression(this.appendMember(expr, name), context);
+            },
+            relation: (name: string): unknown => {
+                const fieldDef = this.requireCustomFunctionArgField(model, name, 'relation');
+                const relationExpr = this.appendMember(expr, name);
+                return fieldDef.array
+                    ? this.makeRelationListArg(fieldDef.type, relationExpr, context)
+                    : this.makeModelArg(fieldDef.type, relationExpr, context);
+            },
+        };
+    }
+
+    /**
+     * Makes the handle for `before()` passed as a model-typed argument: the entity as it was before
+     * the update, which only has its own (scalar) fields.
+     */
+    private makeBeforeModelArg(model: string, expr: Expression, context: ExpressionTransformerContext) {
+        return {
+            model,
+            field: (name: string) => {
+                const fieldDef = this.requireCustomFunctionArgField(model, name, 'field');
+                // the values are loaded with enum fields already read as member names
+                const value = this.transformArgExpression(this.appendMember(expr, name), context);
+                // and with JSON as text
+                return this.isTypedJson(fieldDef.type) ? this.dialect.castJson(value) : value;
+            },
+            relation: (name: string): unknown => {
+                this.requireCustomFunctionArgField(model, name, 'relation');
+                throw createUnsupportedError(
+                    `Relation "${name}" can't be read from "before()": only the entity's own fields are available as they were before the update.`,
+                );
+            },
+        };
+    }
+
+    /**
+     * Makes the handle for a model-typed argument that is a plain value, i.e., `auth()` or a member of it.
+     */
+    private makeValueModelArg(model: string, value: any) {
+        return {
+            model,
+            field: (name: string) => {
+                const fieldDef = this.requireCustomFunctionArgField(model, name, 'field');
+                return new ExpressionWrapper(this.transformFieldValue(value?.[name], fieldDef));
+            },
+            relation: (name: string): unknown => {
+                const fieldDef = this.requireCustomFunctionArgField(model, name, 'relation');
+                return fieldDef.array
+                    ? this.makeValueListArg(fieldDef.type, value?.[name])
+                    : this.makeValueModelArg(fieldDef.type, value?.[name]);
+            },
+        };
+    }
+
+    /**
+     * Makes the handle for a model-list-typed argument that is a to-many relation.
+     */
+    private makeRelationListArg(model: string, expr: Expression, context: ExpressionTransformerContext) {
+        return {
+            model,
+            query: (alias?: string) => this.buildRelationListQueryBuilder(expr, context, this.resolveListAlias(alias)),
+        };
+    }
+
+    /**
+     * Default alias for the rows returned by a model list's `query()`. The `$` keeps it from
+     * clashing with a model name.
+     */
+    private static readonly DEFAULT_LIST_ALIAS = '$query';
+
+    // Gets the alias for the rows of a model list's `query()`. A custom alias must be a plain
+    // identifier that isn't a model name, so it can't clash with the row being checked (which is
+    // referred to by its model name, or by a generated alias containing `$`).
+    private resolveListAlias(alias: string | undefined) {
+        if (alias === undefined) {
+            return ExpressionTransformer.DEFAULT_LIST_ALIAS;
+        }
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(alias) || QueryUtils.getModel(this.schema, alias)) {
+            throw createUnsupportedError(
+                `"${alias}" can't be used as the alias of a model list's query: ` +
+                    `it has to be an identifier other than the name of a model.`,
+            );
+        }
+        return alias;
+    }
+
+    private toSelectQueryBuilder(queryNode: SelectQueryNode) {
+        return createSelectQueryBuilder({
+            queryId: createQueryId(),
+            executor: NOOP_QUERY_EXECUTOR,
+            queryNode,
+        }) as SelectQueryBuilder<any, any, any>;
+    }
+
+    /**
+     * Builds the query builder returned by `query()` for a to-many relation, with the rows aliased
+     * as `alias`.
+     */
+    private buildRelationListQueryBuilder(expr: Expression, context: ExpressionTransformerContext, alias: string) {
+        const relationModel = this.resolveRelationListModel(expr, context);
+        const modelDef = QueryUtils.requireModel(this.schema, relationModel);
+        const fields = QueryUtils.getModelFields(this.schema, relationModel, { inherited: true });
+
+        // The model's table can be queried directly unless:
+        // - polymorphism: inherited fields live in the delegate base models' tables
+        // - enum mapping: an enum column stores `@map`-ed values instead of member names
+        const inheritsFields = !!modelDef.baseModel;
+        const convertsEnums = fields.some((fieldDef) => {
+            // `asEnumName` returns the column as is when its stored values need no conversion
+            const column = ColumnNode.create(fieldDef.name);
+            return this.asEnumName(fieldDef, column) !== column;
+        });
+        if (!inheritsFields && !convertsEnums) {
+            // Query the table directly. Wrapping it in a subquery would keep PostgreSQL from
+            // planning an `EXISTS` over it as a join.
+            const query = this.buildRelationListQuery(expr, context, alias);
+            return this.toSelectQueryBuilder(query);
+        }
+
+        // polymorphism: join the base models' tables
+        const tableAlias = this.newRelationAlias('list');
+        let rows = this.toSelectQueryBuilder(this.buildRelationListQuery(expr, context, tableAlias));
+        for (let base = modelDef.baseModel; base; base = QueryUtils.requireModel(this.schema, base).baseModel) {
+            rows = this.dialect.buildDelegateJoin(relationModel, tableAlias, base, rows);
+        }
+
+        // select every field under its own name, and use the result as a derived table
+        rows = rows.select(
+            fields.map((fieldDef) => {
+                // polymorphism: an inherited field is read from the joined table of its base model
+                const table = this.dialect.delegateFieldAlias(relationModel, tableAlias, fieldDef);
+                const column = this.dialect.fieldRef(fieldDef.originModel ?? relationModel, fieldDef.name, table);
+                // enum mapping: an enum field is read as member names
+                const value = this.asEnumName(fieldDef, column.toOperationNode());
+                return new ExpressionWrapper(value).as(fieldDef.name);
+            }),
+        );
+        return this.eb.selectFrom(rows.as(alias));
+    }
+
+    // gets the row that a chain of relations starts from, and the relations to follow from it
+    private resolveRelationListPath(expr: Expression, context: ExpressionTransformerContext) {
+        if (ExpressionUtils.isField(expr)) {
+            return { fromModel: context.modelOrType, fromAlias: context.alias, members: [expr.field] };
+        }
+        invariant(ExpressionUtils.isMember(expr), 'expected field or member expression');
+        if (ExpressionUtils.isThis(expr.receiver)) {
+            return { fromModel: context.thisType, fromAlias: context.thisAlias, members: expr.members };
+        }
+        if (ExpressionUtils.isBinding(expr.receiver)) {
+            const scope = this.requireBindingScope(expr.receiver, context);
+            return { fromModel: scope.type, fromAlias: scope.alias, members: expr.members };
+        }
+        invariant(ExpressionUtils.isField(expr.receiver), 'expected receiver to be a field expression');
+        return {
+            fromModel: context.modelOrType,
+            fromAlias: context.alias,
+            members: [expr.receiver.field, ...expr.members],
+        };
+    }
+
+    // gets the model that a chain of relations ends at
+    private resolveRelationListModel(expr: Expression, context: ExpressionTransformerContext) {
+        const { fromModel, members } = this.resolveRelationListPath(expr, context);
+        return members.reduce((model, member) => QueryUtils.requireField(this.schema, model, member).type, fromModel);
+    }
+
+    // builds `SELECT FROM <relation model> AS <relationAlias> WHERE <join condition with the owning row>`
+    private buildRelationListQuery(
+        expr: Expression,
+        context: ExpressionTransformerContext,
+        relationAlias: string,
+    ): SelectQueryNode {
+        const { fromModel, fromAlias, members } = this.resolveRelationListPath(expr, context);
+
+        const toBuilder = (queryNode: SelectQueryNode) => this.toSelectQueryBuilder(queryNode);
+        const existsIn = (query: SelectQueryBuilder<any, any, any>) =>
+            this.eb.exists(query.select(sql.lit(1).as('$exists')));
+
+        // For a chain like `a.b.items`, the query selects from the last relation (`items`). The
+        // relations before it (always to-one) become nested `EXISTS` conditions, so only the last
+        // relation's columns are visible to the implementation:
+        //
+        //   FROM <last> WHERE EXISTS (
+        //     SELECT FROM <previous> WHERE <previous joins last> AND EXISTS (
+        //       ... SELECT FROM <first> WHERE <first joins the row being checked>))
+        let model = fromModel;
+        let alias = fromAlias;
+        let path: SelectQueryBuilder<any, any, any> | undefined;
+
+        for (const [index, member] of members.entries()) {
+            const fieldDef = QueryUtils.requireField(this.schema, model, member);
+            const isLast = index === members.length - 1;
+            const hopAlias = isLast ? relationAlias : this.newRelationAlias(member);
+            const hopContext = { ...context, modelOrType: model, alias, contextValue: undefined };
+            const hop = this.transformRelationAccess(member, fieldDef.type, hopContext, hopAlias);
+
+            if (!path) {
+                // first relation: joined with the row being checked
+                path = toBuilder(hop);
+            } else if (!hop.joins?.length) {
+                // move the join condition into the previous relation's query
+                invariant(hop.where, 'expected a join condition');
+                path = toBuilder({ ...hop, where: undefined }).where(
+                    existsIn(path.where(new ExpressionWrapper<any, any, SqlBool>(hop.where.where))),
+                );
+            } else {
+                // A many-to-many relation is joined through its join table, so its condition can't
+                // be moved. Match the rows by id instead.
+                const matchAlias = this.newRelationAlias(member);
+                let match = toBuilder(this.transformRelationAccess(member, fieldDef.type, hopContext, matchAlias));
+                for (const idField of QueryUtils.requireIdFields(this.schema, fieldDef.type)) {
+                    match = match.whereRef(`${matchAlias}.${idField}`, '=', `${hopAlias}.${idField}`);
+                }
+                path = this.eb
+                    .selectFrom(`${fieldDef.type} as ${hopAlias}`)
+                    .where(existsIn(path.where(existsIn(match))));
+            }
+
+            model = fieldDef.type;
+            alias = hopAlias;
+        }
+
+        invariant(path, 'expected at least one relation');
+        return path.toOperationNode();
+    }
+
+    /**
+     * Makes the handle for a model-list-typed argument that is a plain value, i.e., a list from `auth()`.
+     * The items are queried from a `VALUES` table holding their non-relation fields.
+     */
+    private makeValueListArg(model: string, value: unknown) {
+        return {
+            model,
+            query: (alias?: string) => {
+                const items: any[] = Array.isArray(value) ? value : [];
+                const modelDef = QueryUtils.requireModel(this.schema, model);
+                const fields = Object.values(modelDef.fields).filter((f) => !f.relation && !f.computed);
+                const toRow = (item: any) =>
+                    fields.map((f) => {
+                        const fieldValue = item?.[f.name];
+                        return fieldValue === undefined || fieldValue === null
+                            ? null
+                            : this.dialect.transformInput(fieldValue, f.type as BuiltinType, !!f.array, f);
+                    });
+                // a values table needs at least one row
+                const rows = items.length > 0 ? items.map(toRow) : [toRow(undefined)];
+                // select the columns by name, so the rows look the same as a relation's
+                const valuesAlias = this.newRelationAlias(model);
+                const values = this.eb
+                    .selectFrom(this.dialect.buildValuesTableSelect(fields, rows).as(valuesAlias))
+                    .select(fields.map((f) => sql.ref(`${valuesAlias}.${f.name}`).as(f.name)));
+                return this.eb.selectFrom(
+                    (items.length > 0 ? values : values.where(sql.lit(false))).as(this.resolveListAlias(alias)),
+                );
+            },
+        };
+    }
+
+    // transforms the value of a field of a plain object
+    private transformFieldValue(value: unknown, fieldDef: FieldDef): OperationNode {
+        if (value === undefined || value === null) {
+            return ValueNode.createImmediate(null);
+        }
+        if (
+            QueryUtils.isTypeDef(this.schema, fieldDef.type) &&
+            !QueryUtils.isPrimitiveTypeDef(this.schema, fieldDef.type)
+        ) {
+            return this.transformJsonValue(value);
+        }
+        return this.transformValue(value, fieldDef.type as BuiltinType);
+    }
+
+    // Turns a custom type value into a JSON parameter. It's cast to JSON (even when null) so that
+    // the database's JSON operators work on it.
+    private transformJsonValue(value: unknown): OperationNode {
+        const json = value === undefined || value === null ? sql.lit(null) : sql.val(JSON.stringify(value));
+        return this.dialect.castJson(json).toOperationNode();
+    }
+
+    // #endregion
 
     @expr('member')
     // @ts-ignore
@@ -845,6 +1369,12 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
         // `auth()` member access
         if (this.isAuthCall(expr.receiver)) {
             return this.valueMemberAccess(this.auth, expr, this.authType);
+        }
+
+        // member of a field of the value being evaluated, e.g., `user.name` of an item of `auth().memberships`
+        if (ExpressionUtils.isField(expr.receiver) && context.contextValue) {
+            const fieldDef = QueryUtils.requireField(this.schema, context.modelOrType, expr.receiver.field);
+            return this.valueMemberAccess(context.contextValue[expr.receiver.field], expr, fieldDef.type);
         }
 
         // `before()` member access

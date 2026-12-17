@@ -5,6 +5,7 @@ import {
     ExpressionUtils,
     type BuiltinType,
     type Expression,
+    type CallExpression,
     type MemberExpression,
     type SchemaDef,
 } from '@zenstackhq/orm/schema';
@@ -787,6 +788,11 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
         }
 
         const fields = new Set<string>();
+        // parameterized computed fields can't be evaluated without query-time args
+        const allFields = QueryUtils.getModelFields(this.client.$schema, model, {
+            inherited: true,
+            computed: true,
+        }).filter((f) => !(f.computed && f.params));
         const fieldCollector = new (class extends SchemaUtils.ExpressionVisitor {
             protected override visitMember(e: MemberExpression): void {
                 if (isBeforeInvocation(e.receiver)) {
@@ -794,6 +800,15 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
                     fields.add(e.members[0]!);
                 }
                 super.visitMember(e);
+            }
+
+            protected override visitCall(e: CallExpression): void {
+                if (e.args?.some((arg) => isBeforeInvocation(arg))) {
+                    // `before()` is passed to a custom function as a whole. We can't know which
+                    // fields the implementation reads, so load all of them.
+                    allFields.forEach((f) => fields.add(f.name));
+                }
+                super.visitCall(e);
             }
         })();
 
