@@ -438,7 +438,7 @@ function evalExpression(data: any, expr: Expression): unknown {
 /**
  * Sentinel value returned by `evalField` when a field key is entirely absent
  * from the data object (as opposed to being present with a `null` value).
- * Used by comparison operators to skip @@validate rules against missing
+ * Used by comparison and `in` operators to skip @@validate rules against missing
  * optional fields (e.g. when `optionality: 'all'` produces a partial payload).
  */
 const ABSENT = Symbol('absent');
@@ -508,6 +508,7 @@ function evalBinary(data: any, expr: BinaryExpression) {
             }
             return !left.some((item) => item === right);
         case 'in':
+            if (left === ABSENT) return true;
             if (!Array.isArray(right)) {
                 return false;
             }
