@@ -121,11 +121,15 @@ export default class FunctionInvocationValidator implements AstValidator<Express
         if (this.isValidationAttribute(containerAttribute)) {
             return ExpressionContext.ValidationRule;
         }
-        return match(containerAttribute?.decl.$refText)
-            .with('@default', () => ExpressionContext.DefaultValue)
-            .with(P.union('@@allow', '@@deny', '@allow', '@deny'), () => ExpressionContext.AccessPolicy)
-            .with('@@index', () => ExpressionContext.Index)
-            .otherwise(() => undefined);
+        return (
+            match(containerAttribute?.decl.$refText)
+                .with('@default', () => ExpressionContext.DefaultValue)
+                .with(P.union('@@allow', '@@deny', '@allow', '@deny'), () => ExpressionContext.AccessPolicy)
+                .with('@@index', () => ExpressionContext.Index)
+                // Any other attribute, like one contributed by a plugin, has no context: every function
+                // is accepted there, and what a call means is up to whoever reads the attribute.
+                .otherwise(() => undefined)
+        );
     }
 
     private isValidationAttribute(attr: DataModelAttribute | DataFieldAttribute) {

@@ -81,6 +81,17 @@ describe('Custom function tests', () => {
         );
     });
 
+    it('accepts a custom function as the argument of a custom attribute', async () => {
+        // the language gives the call no meaning there: it's up to the plugin that owns the attribute
+        await loadSchema(
+            withDocument(
+                `attribute @password(hasher: Any)
+                function bcryptHasher(rounds: Int): Any`,
+                `secret String @password(hasher: bcryptHasher(10))`,
+            ),
+        );
+    });
+
     it('accepts scalar, enum, and scalar list arguments', async () => {
         await loadSchema(
             withDocument(
