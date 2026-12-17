@@ -740,7 +740,20 @@ describe('custom function tests', () => {
     });
 
     it('reports a model or custom type value passed to a parameter of another type', async () => {
-        const schema = (rule: string) => `
+        // one model per rule, so that a single database covers all of them
+        const cases = [
+            ['this', 'Doc0'],
+            ['owner', 'Owner'],
+            ['this.owner', 'Owner'],
+            ['meta', 'Meta'],
+            ['auth()', 'Auth'],
+            ['auth().meta', 'Meta'],
+            // scalars are fine
+            ['ownerId) && anything(auth().id) && anything(1', undefined],
+        ] as const;
+
+        const db = await createPolicyTestClient(
+            `
             type Meta {
                 level Int
             }
@@ -754,44 +767,37 @@ describe('custom function tests', () => {
             function anything(value: Any): Boolean
 
             model Owner {
-                id   Int   @id @default(autoincrement())
-                docs Doc[]
+                id Int @id @default(autoincrement())
+                ${cases.map((_, i) => `docs${i} Doc${i}[]`).join('\n')}
                 @@allow('all', true)
             }
 
-            model Doc {
+            ${cases
+                .map(
+                    ([arg], i) => `
+            model Doc${i} {
                 id      Int    @id @default(autoincrement())
                 meta    Meta   @json
                 owner   Owner? @relation(fields: [ownerId], references: [id])
                 ownerId Int?
-                @@allow('read', ${rule})
+                @@allow('read', anything(${arg}))
+            }`,
+                )
+                .join('\n')}
+            `,
+            { functions: { anything: (eb: any) => eb.lit(true) } } as any,
+        );
+
+        for (const [i, [, type]] of cases.entries()) {
+            const query = (db as any)[`doc${i}`].findMany();
+            if (type) {
+                await expect(query).rejects.toThrow(
+                    `A value of model or custom type "${type}" is passed to parameter "value" declared as "Any"`,
+                );
+            } else {
+                await expect(query).toResolveTruthy();
             }
-        `;
-        const functions = { anything: (eb: any) => eb.lit(true) };
-
-        for (const [arg, type] of [
-            ['this', 'Doc'],
-            ['owner', 'Owner'],
-            ['this.owner', 'Owner'],
-            ['meta', 'Meta'],
-            ['auth()', 'Auth'],
-            ['auth().meta', 'Meta'],
-        ] as const) {
-            const db = await createPolicyTestClient(schema(`anything(${arg})`), {
-                functions,
-                dbName: `custom_function_any_${type}_${arg.replace(/\W/g, '_')}`,
-            } as any);
-            await expect(db.doc.findMany()).rejects.toThrow(
-                `A value of model or custom type "${type}" is passed to parameter "value" declared as "Any"`,
-            );
         }
-
-        // scalars are fine
-        const db = await createPolicyTestClient(schema(`anything(ownerId) && anything(auth().id) && anything(1)`), {
-            functions,
-            dbName: 'custom_function_any_scalar',
-        } as any);
-        await expect(db.doc.findMany()).toResolveTruthy();
     });
 
     it('passes a context of the client, the model and the operation', async () => {
