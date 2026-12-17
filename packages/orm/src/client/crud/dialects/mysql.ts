@@ -377,8 +377,8 @@ export class MySqlCrudDialect<Schema extends SchemaDef> extends LateralJoinDiale
             }
         }
 
-        // build final alias name as `$values(f1, f2, ...)`
-        const aliasWithColumns = `$values(${fields.map((f) => f.name).join(', ')})`;
+        // build final alias name as `$values(f1, f2, ...)`, quoting the field names (e.g. a field named `rank`)
+        const aliasWithColumns = sql`${sql.id('$values')}(${sql.join(fields.map((f) => sql.id(f.name)))})`;
 
         const eb = expressionBuilder<any, any>();
 
@@ -387,7 +387,7 @@ export class MySqlCrudDialect<Schema extends SchemaDef> extends LateralJoinDiale
                 sql`(VALUES ${sql.join(
                     rows.map((row) => sql`ROW(${sql.join(row.map((v) => sql.val(v)))})`),
                     sql.raw(', '),
-                )}) as ${sql.raw(aliasWithColumns)}` as unknown as TableExpression<any, any>,
+                )}) as ${aliasWithColumns}` as unknown as TableExpression<any, any>,
             )
             .selectAll();
     }
