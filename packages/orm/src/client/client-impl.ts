@@ -166,10 +166,13 @@ export class ClientImpl {
         this.$schema = schema;
         this.$options = options;
 
-        this.$options.functions = {
+        // built-in functions are kept in the same registry as custom function implementations,
+        // though they're called with a different context
+        const functions: Record<string, unknown> = {
             ...BuiltinFunctions,
             ...this.$options.functions,
         };
+        this.$options.functions = functions as ClientOptions<SchemaDef>['functions'];
 
         if (this.$options.plugins) {
             this.$options.plugins = this.normalizePlugins(this.$options.plugins);

@@ -1,5 +1,6 @@
 import type {
     FieldIsArray,
+    FunctionDef,
     GetModelField,
     GetModelFields,
     GetModelFieldType,
@@ -12,7 +13,15 @@ import type {
 import type { Dialect, Expression, ExpressionBuilder, KyselyConfig, OperandExpression } from 'kysely';
 import type { FilterPropertyToKind } from './constants';
 import type { ClientContract, CRUD_EXT } from './contract';
-import type { ComputedFieldArgs, FieldHasComputedArgs, GetProcedureNames, ProcedureHandlerFunc } from './crud-types';
+import type {
+    ComputedFieldArgs,
+    FieldHasComputedArgs,
+    FunctionHandler,
+    GetFunctionNames,
+    GetProcedureNames,
+    ProcedureHandlerFunc,
+    UntypedFunctionHandler,
+} from './crud-types';
 import type { BaseCrudDialect } from './crud/dialects/base-dialect';
 import type { AllCrudOperations } from './crud/operations/base';
 import type { AnyPlugin } from './plugin';
@@ -203,11 +212,12 @@ export type ClientOptions<Schema extends SchemaDef> = QueryOptions<Schema> & {
     dialect: Dialect;
 
     /**
-     * Custom function definitions.
+     * Implementations of the custom functions declared in ZModel. Custom functions are used in access
+     * policies, and each one is implemented by building the SQL expression that its call is evaluated to.
      *
-     * @private
+     * A function without an implementation is reported when a policy that calls it is evaluated.
      */
-    functions?: Record<string, ZModelFunction<Schema>>;
+    functions?: FunctionsOptions<Schema>;
 
     /**
      * Plugins.
@@ -387,6 +397,18 @@ export type ProceduresOptions<Schema extends SchemaDef> = Schema extends {
           [Key in GetProcedureNames<Schema>]: ProcedureHandlerFunc<Schema, Key>;
       }
     : {};
+
+export type FunctionsOptions<Schema extends SchemaDef> = Schema extends {
+    functions: Record<string, FunctionDef>;
+}
+    ? {
+          [Key in GetFunctionNames<Schema>]?: FunctionHandler<Schema, Key>;
+      }
+    : // A schema that declares no function accepts no implementation. The generic `SchemaDef`
+      // (not a concrete schema) accepts any.
+      string extends GetModels<Schema>
+      ? Record<string, UntypedFunctionHandler<Schema>>
+      : never;
 
 export type HasProcedures<Schema extends SchemaDef> = Schema extends {
     procedures: Record<string, ProcedureDef>;

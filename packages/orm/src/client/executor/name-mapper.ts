@@ -58,6 +58,7 @@ type Scope = {
     model?: string;
     alias?: OperationNode;
     namesMapped?: boolean; // true means fields referring to this scope have their names already mapped
+    columns?: string[]; // for a subquery, the names of the columns it selects that could be determined
 };
 
 type SelectionNodeChild = SimpleReferenceExpressionNode | AliasNode | SelectAllNode;
@@ -809,6 +810,10 @@ export class QueryNameMapper extends OperationNodeTransformer {
                     if (getModelFields(this.schema, scope.model).some((f) => f.name === name)) {
                         return scope;
                     }
+                } else if (scope.columns?.includes(name)) {
+                    // The name is a column of this subquery. Stop here, so it isn't mistaken for a
+                    // same-named field of a model in an outer scope.
+                    return scope;
                 }
             }
         }
@@ -914,9 +919,31 @@ export class QueryNameMapper extends OperationNodeTransformer {
                     alias,
                     model: undefined,
                     namesMapped: true,
+                    columns: innerNode ? this.getSelectedColumns(innerNode) : undefined,
                 },
             };
         }
+    }
+
+    // gets the names of the columns a subquery selects, as far as they can be read from the query
+    // (`*` and unnamed expressions are skipped)
+    private getSelectedColumns(node: OperationNode): string[] {
+        if (!SelectQueryNode.is(node)) {
+            return [];
+        }
+        const columns: string[] = [];
+        for (const { selection } of node.selections ?? []) {
+            let name: string | undefined;
+            if (AliasNode.is(selection)) {
+                name = IdentifierNode.is(selection.alias) ? selection.alias.name : undefined;
+            } else if (!SelectAllNode.is(selection)) {
+                name = extractFieldName(selection);
+            }
+            if (name) {
+                columns.push(name);
+            }
+        }
+        return columns;
     }
 
     private getTableSchema(model: string) {

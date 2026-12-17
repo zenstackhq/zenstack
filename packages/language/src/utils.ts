@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { PLUGIN_MODULE_NAME, STD_LIB_MODULE_NAME, type ExpressionContext } from './constants';
+import { ExpressionContext, PLUGIN_MODULE_NAME, STD_LIB_MODULE_NAME } from './constants';
 import {
     InternalAttribute,
     isArrayExpr,
@@ -495,8 +495,9 @@ export function getAttributeArgLiteral<T extends string | number | boolean>(
 }
 
 /**
- * Gets the allowed expression contexts for the given function declaration by looking for `@@expressionContext` attribute.
- * Returns an empty array if no such attribute is found or if the attribute value cannot be determined.
+ * Gets the allowed expression contexts for the given function declaration by looking for `@@@expressionContext` attribute.
+ * A function without the attribute is allowed in access policies only. Returns an empty array if the attribute
+ * value is empty or cannot be determined.
  */
 export function getFunctionExpressionContext(funcDecl: FunctionDecl) {
     const funcAllowedContext: ExpressionContext[] = [];
@@ -510,6 +511,9 @@ export function getFunctionExpressionContext(funcDecl: FunctionDecl) {
                 }
             });
         }
+    } else {
+        // functions are implemented as SQL and can only be used in access policies by default
+        funcAllowedContext.push(ExpressionContext.AccessPolicy);
     }
     return funcAllowedContext;
 }
