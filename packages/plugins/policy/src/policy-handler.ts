@@ -118,6 +118,18 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
             await this.preUpdateCheck(mutationModel, node, proceed);
         }
 
+        // upsert: an insert that updates the rows it conflicts with (`ON CONFLICT ... DO UPDATE` or
+        // `ON DUPLICATE KEY UPDATE`) is checked like an update of those rows
+        const conflictUpdate = InsertQueryNode.is(node) ? this.getConflictUpdate(mutationModel, node) : undefined;
+        if (conflictUpdate) {
+            await this.checkFieldUpdatePolicies(
+                mutationModel,
+                conflictUpdate.updatedFields,
+                conflictUpdate.getConflictFilter,
+                proceed,
+            );
+        }
+
         // delete
         if (DeleteQueryNode.is(node)) {
             await this.preDeleteCheck(mutationModel, node, proceed);
@@ -137,6 +149,27 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
             );
         }
 
+        // post-update for conflict updates: load the rows that will be updated, i.e. the existing rows the
+        // inserted rows conflict with that pass the update policy (the same filter the conflict update applies)
+        let conflictBeforeUpdateInfo: Awaited<ReturnType<typeof this.loadBeforeUpdateEntities>> | undefined;
+        if (conflictUpdate && this.hasPostUpdatePolicies(mutationModel)) {
+            const idFields = QueryUtils.requireIdFields(this.client.$schema, mutationModel);
+            if (conflictUpdate.updatedFields.some((f) => idFields.includes(f))) {
+                throw createRejectedByPolicyError(
+                    mutationModel,
+                    RejectedByPolicyReason.OTHER,
+                    'If you have post-update policies on a model, updating id fields is not supported.',
+                );
+            }
+            conflictBeforeUpdateInfo = await this.loadBeforeUpdateEntities(
+                mutationModel,
+                WhereNode.create(conflictUpdate.getConflictFilter()),
+                proceed,
+                // always load: the ids identify the updated rows after the mutation
+                true,
+            );
+        }
+
         // #endregion
 
         // #region mutation execution
@@ -149,6 +182,18 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
 
         if ((result.numAffectedRows ?? 0) > 0 && needsPostUpdateCheck) {
             await this.postUpdateCheck(mutationModel, beforeUpdateInfo, result, proceed);
+        }
+
+        if (conflictBeforeUpdateInfo && conflictBeforeUpdateInfo.rows.length > 0) {
+            // all rows updated on conflict must satisfy post-update policies, otherwise the mutation (run in a
+            // transaction) is rolled back
+            await this.checkPostUpdatePolicies(
+                mutationModel,
+                conflictBeforeUpdateInfo,
+                conflictBeforeUpdateInfo.rows,
+                conflictBeforeUpdateInfo.rows.length,
+                proceed,
+            );
         }
 
         // #endregion
@@ -173,6 +218,77 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
         // #endregion
     }
 
+    /**
+     * For an insert that updates the rows it conflicts with, returns the updated fields and a builder for a filter
+     * matching those existing rows.
+     */
+    private getConflictUpdate(model: string, node: InsertQueryNode) {
+        const updates = node.onConflict?.updates ?? node.onDuplicateKey?.updates;
+        if (!updates || updates.length === 0) {
+            return undefined;
+        }
+        const updatedFields = updates
+            .map((u) => (ColumnNode.is(u.column) ? u.column.column.name : undefined))
+            .filter((f): f is string => !!f);
+        let conflictFilter: OperationNode | undefined;
+        return {
+            updatedFields,
+            // built lazily, only when policies need it
+            getConflictFilter: () => (conflictFilter ??= this.buildConflictFilter(model, node)),
+        };
+    }
+
+    /**
+     * Builds a filter matching the existing rows that the rows of an insert conflict with: rows whose conflict
+     * target columns equal an inserted row's values. The conflict target is the `ON CONFLICT` columns, or for
+     * `ON DUPLICATE KEY UPDATE` (where any unique constraint triggers the update) every unique constraint covered
+     * by the inserted columns.
+     */
+    private buildConflictFilter(model: string, node: InsertQueryNode): OperationNode {
+        if (!node.values || !ValuesNode.is(node.values)) {
+            throw createUnsupportedError(
+                'An insert that updates conflicting rows must use a list of values when the model has update policies',
+            );
+        }
+
+        const columns = node.columns?.map((c) => c.column.name) ?? [];
+        const onConflictColumns = node.onConflict?.columns?.map((c) => c.column.name);
+        const targets =
+            onConflictColumns && onConflictColumns.length > 0
+                ? [onConflictColumns]
+                : QueryUtils.getUniqueFields(this.client.$schema, model)
+                      .map((uf) => ('def' in uf ? [uf.name] : Object.keys(uf.defs)))
+                      .filter((fields) => fields.every((f) => columns.includes(f)));
+
+        const rowFilters: OperationNode[] = [];
+        for (const row of node.values.values) {
+            const values: readonly OperationNode[] = ValueListNode.is(row)
+                ? row.values
+                : (row as PrimitiveValueListNode).values.map((v) => ValueNode.create(v));
+            for (const target of targets) {
+                const conditions: OperationNode[] = [];
+                for (const field of target) {
+                    const value = values[columns.indexOf(field)];
+                    if (!value || DefaultInsertValueNode.is(value)) {
+                        // a generated value can't be matched against existing rows
+                        break;
+                    }
+                    conditions.push(
+                        BinaryOperationNode.create(
+                            ReferenceNode.create(ColumnNode.create(field), TableNode.create(model)),
+                            OperatorNode.create('='),
+                            value,
+                        ),
+                    );
+                }
+                if (conditions.length === target.length) {
+                    rowFilters.push(conjunction(this.dialect, conditions));
+                }
+            }
+        }
+        return disjunction(this.dialect, rowFilters);
+    }
+
     private async preCreateCheck(mutationModel: string, node: InsertQueryNode, proceed: ProceedKyselyQueryFunction) {
         const isManyToManyJoinTable = this.isManyToManyJoinTable(mutationModel);
         let needCheckPreCreate = true;
@@ -194,12 +310,29 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
     }
 
     private async preUpdateCheck(mutationModel: string, node: UpdateQueryNode, proceed: ProceedKyselyQueryFunction) {
-        // check if any rows will be filtered out by field-level update policies, and reject the whole update if so
-
         const fieldsToUpdate =
             node.updates
                 ?.map((u) => (ColumnNode.is(u.column) ? u.column.column.name : undefined))
                 .filter((f): f is string => !!f) ?? [];
+        await this.checkFieldUpdatePolicies(
+            mutationModel,
+            fieldsToUpdate,
+            () => node.where?.where ?? trueNode(this.dialect),
+            proceed,
+        );
+    }
+
+    /**
+     * Rejects the update if any row it targets (rows matching `getTargetFilter` and the model-level update
+     * policy) violates the field-level update policies of the fields to update.
+     */
+    private async checkFieldUpdatePolicies(
+        mutationModel: string,
+        fieldsToUpdate: string[],
+        getTargetFilter: () => OperationNode,
+        proceed: ProceedKyselyQueryFunction,
+    ) {
+        // check if any rows will be filtered out by field-level update policies, and reject the whole update if so
         const fieldUpdatePolicies = fieldsToUpdate.map((f) => this.buildFieldPolicyFilter(mutationModel, f, 'update'));
 
         // filter combining field-level update policies
@@ -211,8 +344,8 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
         // model-level update policy filter
         const modelLevelFilter = this.buildPolicyFilter(mutationModel, undefined, 'update');
 
-        // filter combining model-level update policy and update where
-        const updateFilter = conjunction(this.dialect, [modelLevelFilter, node.where?.where ?? trueNode(this.dialect)]);
+        // filter combining model-level update policy and the update's target rows
+        const updateFilter = conjunction(this.dialect, [modelLevelFilter, getTargetFilter()]);
 
         // check if any rows violate field-level policies: satisfying update filter but not field-level filter:
         // `SELECT 1 FROM <table> WHERE <updateFilter> AND NOT <fieldLevelFilter>`
@@ -421,6 +554,26 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
             }
         }
 
+        await this.checkPostUpdatePolicies(
+            model,
+            beforeUpdateInfo,
+            postUpdateRows,
+            Number(updateResult.numAffectedRows ?? 0),
+            proceed,
+        );
+    }
+
+    /**
+     * Rejects the mutation if not all `expectedCount` updated rows, identified by the ids in `postUpdateRows`,
+     * satisfy the post-update policies.
+     */
+    private async checkPostUpdatePolicies(
+        model: string,
+        beforeUpdateInfo: Awaited<ReturnType<typeof this.loadBeforeUpdateEntities>>,
+        postUpdateRows: Record<string, unknown>[],
+        expectedCount: number,
+        proceed: ProceedKyselyQueryFunction,
+    ) {
         // entities updated filter
         const idConditions = this.buildIdConditions(model, postUpdateRows);
 
@@ -447,9 +600,7 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
 
         const postUpdateQuery = eb
             .selectFrom(model)
-            .select(() => [
-                eb(eb.fn('COUNT', [eb.lit(1)]), '=', Number(updateResult.numAffectedRows ?? 0)).as('$condition'),
-            ])
+            .select(() => [eb(eb.fn('COUNT', [eb.lit(1)]), '=', expectedCount).as('$condition')])
             .where(() => new ExpressionWrapper(conjunction(this.dialect, [idConditions, postUpdateFilter])))
             .$if(needsBeforeUpdateJoin, (qb) =>
                 qb.leftJoin(

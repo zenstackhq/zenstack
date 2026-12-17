@@ -591,4 +591,70 @@ describe('field-level policy tests', () => {
             expect(r.createdBy).toEqual('user1');
         });
     });
+
+    describe('conflict updates', () => {
+        it('enforces field-level update policies on rows updated by upsertMany', async () => {
+            const db = await createPolicyTestClient(
+                `
+                model Foo {
+                    id     Int    @id
+                    key    String @unique
+                    name   String
+                    secret String @allow('update', auth().admin)
+                    @@allow('all', true)
+                }
+
+                type Auth {
+                    admin Boolean
+                    @@auth
+                }
+                `,
+            );
+
+            await db.foo.create({ data: { id: 1, key: 'a', name: 'A', secret: 's' } });
+            const userDb = db.$setAuth({ admin: false });
+
+            // updating the protected field of an existing row is rejected
+            await expect(
+                userDb.foo.upsertMany({
+                    by: 'key',
+                    data: [{ id: 1, key: 'a', name: 'A', secret: 'hacked' }],
+                    update: { secret: true },
+                }),
+            ).toBeRejectedByPolicy();
+            await expect(db.foo.findUnique({ where: { id: 1 } })).resolves.toMatchObject({ secret: 's' });
+
+            // inserted rows aren't subject to update policies
+            await expect(
+                userDb.foo.upsertMany({
+                    by: 'key',
+                    data: [{ id: 2, key: 'b', name: 'B', secret: 'new' }],
+                    update: { secret: true },
+                }),
+            ).resolves.toBeTruthy();
+
+            // other fields can be updated
+            await expect(
+                userDb.foo.upsertMany({
+                    by: 'key',
+                    data: [{ id: 1, key: 'a', name: 'Renamed', secret: 'ignored' }],
+                    update: { name: true },
+                }),
+            ).resolves.toBeTruthy();
+            await expect(db.foo.findUnique({ where: { id: 1 } })).resolves.toMatchObject({
+                name: 'Renamed',
+                secret: 's',
+            });
+
+            // allowed for admins
+            await expect(
+                db.$setAuth({ admin: true }).foo.upsertMany({
+                    by: 'key',
+                    data: [{ id: 1, key: 'a', name: 'Renamed', secret: 'changed' }],
+                    update: { secret: true },
+                }),
+            ).resolves.toBeTruthy();
+            await expect(db.foo.findUnique({ where: { id: 1 } })).resolves.toMatchObject({ secret: 'changed' });
+        });
+    });
 });

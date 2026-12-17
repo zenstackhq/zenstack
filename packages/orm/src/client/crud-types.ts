@@ -3,6 +3,7 @@ import type {
     FieldDef,
     FieldHasDefault,
     FieldIsArray,
+    FieldIsComputed,
     FieldIsDelegateDiscriminator,
     FieldIsRelation,
     FieldType,
@@ -1739,6 +1740,13 @@ export type CreateManyAndReturnArgs<
     SelectIncludeOmit<Schema, Model, false, Options, false, ExtResult> &
     ExtractExtQueryArgs<ExtQueryArgs, 'createManyAndReturn'>;
 
+export type UpsertManyArgs<
+    Schema extends SchemaDef,
+    Model extends GetModels<Schema>,
+    _Options extends QueryOptions<Schema> = QueryOptions<Schema>,
+    ExtQueryArgs extends ExtQueryArgsBase = {},
+> = UpsertManyInput<Schema, Model> & ExtractExtQueryArgs<ExtQueryArgs, 'upsertMany'>;
+
 type OptionalWrap<Schema extends SchemaDef, Model extends GetModels<Schema>, T extends object> = Optional<
     T,
     keyof T & OptionalFieldsForCreate<Schema, Model>
@@ -1937,6 +1945,46 @@ export type CreateManyInput<
      * Specifies whether to skip creating records that would violate unique constraints.
      */
     skipDuplicates?: boolean;
+};
+
+/**
+ * The name of a unique constraint of a model (id, `@unique`, `@@unique` or `@@id`): the field name for a
+ * single-field constraint, or the compound name (e.g. `userId_spaceId`) for a multi-field one.
+ */
+export type UpsertManyConflictTarget<Schema extends SchemaDef, Model extends GetModels<Schema>> = Extract<
+    keyof GetModel<Schema, Model>['uniqueFields'],
+    string
+>;
+
+/**
+ * The fields of a model that an `upsertMany` can overwrite when a row conflicts.
+ */
+export type UpsertManyUpdateInput<Schema extends SchemaDef, Model extends GetModels<Schema>> = {
+    [Key in NonRelationFields<Schema, Model> as FieldIsComputed<Schema, Model, Key> extends true
+        ? never
+        : FieldIsDelegateDiscriminator<Schema, Model, Key> extends true
+          ? never
+          : Key]?: boolean;
+};
+
+export type UpsertManyInput<Schema extends SchemaDef, Model extends GetModels<Schema>> = {
+    /**
+     * The unique constraint used to detect existing rows (the conflict target): a unique field's name, or the
+     * name of a compound unique constraint (e.g. `userId_spaceId`).
+     */
+    by: UpsertManyConflictTarget<Schema, Model>;
+
+    /**
+     * The rows to insert.
+     */
+    data: CreateManyInput<Schema, Model>['data'];
+
+    /**
+     * The fields to overwrite with the incoming values when a row with the same `by` fields already exists.
+     * Defaults to all fields given in `data` except the fields of the `by` constraint. When no field is
+     * selected, existing rows are left untouched.
+     */
+    update?: UpsertManyUpdateInput<Schema, Model>;
 };
 
 export type CreateInput<
@@ -2708,6 +2756,7 @@ export type CrudArgsMap<
     updateMany: UpdateManyArgs<Schema, Model, Options, ExtQueryArgs>;
     updateManyAndReturn: UpdateManyAndReturnArgs<Schema, Model, Options, ExtQueryArgs, ExtResult>;
     upsert: UpsertArgs<Schema, Model, Options, ExtQueryArgs, ExtResult>;
+    upsertMany: UpsertManyArgs<Schema, Model, Options, ExtQueryArgs>;
     delete: DeleteArgs<Schema, Model, Options, ExtQueryArgs, ExtResult>;
     deleteMany: DeleteManyArgs<Schema, Model, Options, ExtQueryArgs>;
     count: CountArgs<Schema, Model, Options, ExtQueryArgs>;
@@ -2750,6 +2799,7 @@ export type CrudReturnMap<
     updateMany: BatchResult;
     updateManyAndReturn: SimplifiedPlainResult<Schema, Model, Args, Options, ExtResult>[];
     upsert: SimplifiedPlainResult<Schema, Model, Args, Options, ExtResult>;
+    upsertMany: BatchResult;
     delete: SimplifiedPlainResult<Schema, Model, Args, Options, ExtResult>;
     deleteMany: BatchResult;
     count: CountResult<Schema, Model, Args>;

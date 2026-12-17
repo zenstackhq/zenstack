@@ -1040,6 +1040,16 @@ function createModelCrudHandler(
             );
         },
 
+        upsertMany: (args: unknown) => {
+            return createPromise(
+                'upsertMany',
+                'upsertMany',
+                args,
+                new CreateOperationHandler<any>(client, model, inputValidator),
+                false,
+            );
+        },
+
         delete: (args: unknown) => {
             return createPromise(
                 'delete',
@@ -1133,7 +1143,7 @@ function createModelCrudHandler(
     // Remove create/upsert operations for models with required Unsupported fields
     const modelDef = requireModel(client.$schema, model);
     if (Object.values(modelDef.fields).some((f) => isUnsupportedField(f) && !f.optional && !fieldHasDefaultValue(f))) {
-        for (const op of ['create', 'createMany', 'createManyAndReturn', 'upsert'] as const) {
+        for (const op of ['create', 'createMany', 'createManyAndReturn', 'upsert', 'upsertMany'] as const) {
             delete (operations as any)[op];
         }
     }

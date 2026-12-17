@@ -753,6 +753,69 @@ describe('Optimistic mutation', () => {
         });
     });
 
+    it('works with optimistic upsertMany', async () => {
+        const { queryClient, wrapper } = createWrapper();
+
+        const data: any[] = [{ id: '1', email: 'a@test.com', name: 'Alice' }];
+
+        nock(makeUrl('User', 'findMany'))
+            .get(/.*/)
+            .reply(200, () => ({ data }))
+            .persist();
+
+        const { result } = renderHook(
+            () => useClientQueries(schema).user.useFindMany(undefined, { optimisticUpdate: true }),
+            {
+                wrapper,
+            },
+        );
+        await waitFor(() => {
+            expect(result.current.data).toHaveLength(1);
+        });
+
+        nock(makeUrl('User', 'upsertMany'))
+            .post(/.*/)
+            .reply(200, () => ({ data: { count: 2 } }));
+
+        const { result: mutationResult } = renderHook(
+            () =>
+                useClientQueries(schema).user.useUpsertMany({
+                    optimisticUpdate: true,
+                    invalidateQueries: false,
+                }),
+            {
+                wrapper,
+            },
+        );
+
+        act(() =>
+            mutationResult.current.mutate({
+                by: 'email',
+                data: [
+                    { email: 'a@test.com', name: 'Alicia' },
+                    { email: 'b@test.com', name: 'Bob' },
+                ],
+                update: { name: true },
+            }),
+        );
+
+        await waitFor(() => {
+            const cacheData: any = queryClient.getQueryData(
+                getQueryKey('User', 'findMany', undefined, { infinite: false, optimisticUpdate: true }),
+            );
+            expect(cacheData).toHaveLength(2);
+            expect(cacheData.find((u: any) => u.email === 'a@test.com')).toMatchObject({
+                id: '1',
+                name: 'Alicia',
+                $optimistic: true,
+            });
+            expect(cacheData.find((u: any) => u.email === 'b@test.com')).toMatchObject({
+                name: 'Bob',
+                $optimistic: true,
+            });
+        });
+    });
+
     it('works with optimistic upsert - create updating nested query', async () => {
         const { queryClient, wrapper } = createWrapper();
 

@@ -98,6 +98,7 @@ export class RPCApiHandler<Schema extends SchemaDef = SchemaDef> implements ApiH
             case 'createMany':
             case 'createManyAndReturn':
             case 'upsert':
+            case 'upsertMany':
                 if (method !== 'POST') {
                     return this.makeBadInputErrorResponse('invalid request method, only POST is supported');
                 }

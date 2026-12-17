@@ -14,6 +14,7 @@ import {
     FunctionNode,
     IdentifierNode,
     InsertQueryNode,
+    type OnConflictNode,
     type OperationNode,
     OperationNodeTransformer,
     OperatorNode,
@@ -186,6 +187,18 @@ export class QueryNameMapper extends OperationNodeTransformer {
                 values,
             } satisfies InsertQueryNode;
         });
+    }
+
+    protected override transformOnConflict(node: OnConflictNode, queryId?: QueryId) {
+        // inside `ON CONFLICT`, the `excluded` pseudo table refers to the row proposed for insertion, so
+        // `excluded.field` references are mapped like fields of the insert's model
+        const model = this.scopes[this.scopes.length - 1]?.model;
+        if (!model) {
+            return super.transformOnConflict(node, queryId);
+        }
+        return this.withScope({ model, alias: IdentifierNode.create('excluded') }, () =>
+            super.transformOnConflict(node, queryId),
+        );
     }
 
     private isOperationNode(value: unknown): value is OperationNode {
