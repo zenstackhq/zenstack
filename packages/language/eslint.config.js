@@ -1,7 +1,9 @@
 import config from '@zenstackhq/eslint-config/base.js';
-import tseslint from 'typescript-eslint';
 
-/** @type {import("eslint").Linter.Config} */
-export default tseslint.config(config, {
-    ignores: ['src/generated/**/*'],
-});
+/** @type {import("eslint").Linter.Config[]} */
+export default [
+    ...config,
+    {
+        ignores: ['src/generated/**/*'],
+    },
+];

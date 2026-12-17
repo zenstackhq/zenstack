@@ -18,7 +18,7 @@ catalog:
     kysely: ~0.29.0
     langium: 4.2.4
     langium-cli: 4.2.1
-    next: 16.1.6
+    next: 16.5.2
     nuxt: 4.6.0
     '@sveltejs/kit': 2.53.2
     pg: ^8.13.1
@@ -30,7 +30,7 @@ catalog:
     svelte: 5.53.5
     tmp: ^0.2.6
     ts-pattern: ^5.7.1
-    typescript: ^6.0.3
+    typescript: 7.1.1-rc
     vue: 3.5.22
     zod: ^4.0.0
     zod-validation-error: ^4.0.1

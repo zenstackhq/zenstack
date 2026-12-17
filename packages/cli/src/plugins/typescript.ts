@@ -26,7 +26,7 @@ const plugin: CliPlugin = {
         // auto-detect from the project's tsconfig (".js" for node16/nodenext ESM)
         let importWithFileExtension = pluginOptions['importWithFileExtension'];
         if (importWithFileExtension === undefined) {
-            importWithFileExtension = detectImportFileExtension(outDir);
+            importWithFileExtension = await detectImportFileExtension(outDir);
         } else if (typeof importWithFileExtension !== 'string') {
             throw new Error('The "importWithFileExtension" option must be a string if specified.');
         }
