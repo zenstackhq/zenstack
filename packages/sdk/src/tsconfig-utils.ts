@@ -61,7 +61,8 @@ function findConfigFile(fromDir: string): string | undefined {
     let dir = path.resolve(fromDir);
     while (true) {
         const candidate = path.join(dir, 'tsconfig.json');
-        if (fs.existsSync(candidate)) {
+        // must be a file: a directory named `tsconfig.json` is skipped
+        if (fs.statSync(candidate, { throwIfNoEntry: false })?.isFile()) {
             return candidate;
         }
         const parent = path.dirname(dir);

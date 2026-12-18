@@ -89,6 +89,19 @@ describe('Import file extension generation', () => {
         expect(() => typeCheck(workDir)).not.toThrow();
     });
 
+    it('skips a directory named tsconfig.json when looking for the tsconfig', async () => {
+        const { workDir } = await createProject(model);
+        writeTsConfig(workDir, { module: 'NodeNext', moduleResolution: 'NodeNext' });
+        // sits between the output directory and the project's tsconfig
+        fs.mkdirSync(path.join(workDir, 'zenstack', 'tsconfig.json'));
+
+        runCli('generate', workDir);
+
+        // detected from the project's tsconfig
+        const content = readGenerated(workDir, 'input.ts');
+        expect(content).toContain(`from "./schema.js"`);
+    });
+
     it('fails to compile under nodenext if the extension is suppressed', async () => {
         // negative control proving the auto-detected extension is load-bearing
         const modelWithoutExtension = `
