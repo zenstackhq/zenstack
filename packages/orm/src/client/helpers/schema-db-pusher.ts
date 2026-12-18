@@ -134,9 +134,9 @@ export class SchemaDbPusher<Schema extends SchemaDef> {
             const baseModelDef = requireModel(this.schema, modelDef.baseModel);
             table = table.addForeignKeyConstraint(
                 `fk_${modelDef.baseModel}_${modelDef.name}_delegate`,
-                baseModelDef.idFields as string[],
-                modelDef.baseModel,
-                baseModelDef.idFields as string[],
+                baseModelDef.idFields.map((f) => this.getColumnName(modelDef.fields[f]!)),
+                this.getTableName(baseModelDef),
+                baseModelDef.idFields.map((f) => this.getColumnName(baseModelDef.fields[f]!)),
                 (cb) => cb.onDelete('cascade').onUpdate('cascade'),
             );
         }
