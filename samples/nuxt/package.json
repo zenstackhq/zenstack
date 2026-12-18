@@ -27,6 +27,7 @@
     "devDependencies": {
         "@types/better-sqlite3": "catalog:",
         "@zenstackhq/cli": "workspace:*",
+        "typescript": "^5.9.3",
         "vue-tsc": "^3.2.5"
     }
 }
