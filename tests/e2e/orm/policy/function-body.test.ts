@@ -311,7 +311,56 @@ describe('functions implemented in ZModel', () => {
         await expect(db.$unuseAll().user.findMany()).resolves.toHaveLength(0);
     });
 
-    it('treats a negated omitted argument as null in collection predicates over `auth()`', async () => {
+    it('treats a negated omitted argument like SQL null, or like a missing `auth()` value in predicates over one', async () => {
+        const db = await createPolicyTestClient(
+            `
+            type Membership {
+                level Int
+            }
+
+            type Auth {
+                id          Int
+                blocked     Boolean?
+                memberships Membership[]
+                @@auth
+            }
+
+            function notBlocked(blocked: Boolean?): Boolean {
+                !blocked
+            }
+
+            model Post {
+                id Int @id
+                @@allow('create', true)
+                @@allow('read', notBlocked())
+            }
+
+            model Article {
+                id Int @id
+                @@allow('create', true)
+                @@allow('read', auth().memberships?[notBlocked()])
+            }
+
+            model Note {
+                id Int @id
+                @@allow('create', true)
+                @@allow('read', auth().memberships?[!auth().blocked])
+            }
+            `,
+        );
+        const raw = db.$unuseAll();
+        await raw.post.create({ data: { id: 1 } });
+        await raw.article.create({ data: { id: 1 } });
+        await raw.note.create({ data: { id: 1 } });
+        const authDb = db.$setAuth({ id: 1, memberships: [{ level: 1 }] });
+        // denied, like a null condition in SQL
+        await expect(authDb.post.findMany()).resolves.toEqual([]);
+        // in a predicate over `auth()` values, evaluated in JavaScript like a missing value of `auth()`
+        await expect(authDb.note.findMany()).resolves.toHaveLength(1);
+        await expect(authDb.article.findMany()).resolves.toHaveLength(1);
+    });
+
+    it('treats an omitted row argument as a row with no related rows in predicates over `auth()`', async () => {
         const db = await createPolicyTestClient(
             `
             type Membership {
@@ -324,20 +373,29 @@ describe('functions implemented in ZModel', () => {
                 @@auth
             }
 
-            function notBlocked(blocked: Boolean?): Boolean {
-                !blocked
+            function noneUnpublished(ms: Membership[], u: User?): Boolean {
+                ms?[m, u.posts^[p, !p.published]]
+            }
+
+            model User {
+                id    Int    @id
+                posts Post[]
+                @@allow('all', true)
             }
 
             model Post {
-                id Int @id
+                id        Int     @id
+                published Boolean
+                author    User    @relation(fields: [authorId], references: [id])
+                authorId  Int
                 @@allow('create', true)
-                @@allow('read', auth().memberships?[notBlocked()] || notBlocked())
+                @@allow('read', noneUnpublished(auth().memberships))
             }
             `,
         );
-        await db.$unuseAll().post.create({ data: { id: 1 } });
-        // denied, like a null condition in SQL, wherever the function is called
-        await expect(db.$setAuth({ id: 1, memberships: [{ level: 1 }] }).post.findMany()).resolves.toEqual([]);
+        await db.$unuseAll().user.create({ data: { id: 1, posts: { create: { id: 1, published: false } } } });
+        await expect(db.$setAuth({ id: 1, memberships: [{ level: 1 }] }).post.findMany()).resolves.toHaveLength(1);
+        await expect(db.$setAuth({ id: 1, memberships: [] }).post.findMany()).resolves.toEqual([]);
     });
 
     it('treats `this` and collection predicate items given to model parameters as not null', async () => {
@@ -2329,6 +2387,7 @@ describe('functions implemented in ZModel called in predicates over `auth()` val
             ],
             // an omitted argument is like a missing value of `auth()`
             ['auth().memberships?[m, !(m.level > auth().min)]', 'notAboveMin(auth().memberships)'],
+            [item('!auth().flag'), item('isNot()')],
         ];
         const model = (kind: string, i: number, rule: string) => {
             const name = `${kind}${i}`;
@@ -2355,6 +2414,7 @@ describe('functions implemented in ZModel called in predicates over `auth()` val
             type Auth {
                 id          Int
                 min         Int?
+                flag        Boolean?
                 memberships Membership[]
                 @@auth
             }
@@ -2389,6 +2449,10 @@ describe('functions implemented in ZModel called in predicates over `auth()` val
 
             function notAboveMin(ms: Membership[], min: Int?): Boolean {
                 ms?[m, !(m.level > min)]
+            }
+
+            function isNot(x: Boolean?): Boolean {
+                !x
             }
             ${rules.map(([inline, body], i) => model('Inline', i, inline) + model('Body', i, body)).join('\n')}
             `,

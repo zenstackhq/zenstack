@@ -158,8 +158,7 @@ type ParamBinding = {
     // the argument, or null for an omitted optional one
     arg: Expression;
     context: ExpressionTransformerContext;
-    // whether the parameter is a list
-    array?: boolean;
+    param: ParamDef;
 };
 
 // built-in functions that `ExpressionEvaluator` evaluates
@@ -760,9 +759,7 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
         for (const [name, binding] of Object.entries(context.params ?? {})) {
             const { expr, context: argContext } = this.followParam(ExpressionUtils.param(name), context);
             if (ExpressionUtils.isNull(expr)) {
-                // An omitted optional argument is null, like a missing value of `auth()`, except a list:
-                // compiled as SQL, a collection of it has no items (`ExpressionEvaluator` can't tell them apart).
-                if (!binding.array) {
+                if (this.isOmittedNull(binding.param)) {
                     result[name] = null;
                 }
             } else if (this.isContextFreeValue(expr)) {
@@ -983,7 +980,7 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
             params[param.name] = {
                 arg: expr.args?.[i] ?? ExpressionUtils._null(),
                 context: callContext,
-                array: param.array,
+                param,
             };
         });
         invariant(funcDef.body, 'function has no body');
@@ -1151,8 +1148,8 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
     // #region custom function arguments
 
     // Checks if the expression calls a function that `ExpressionEvaluator` can't evaluate: any but `auth()`,
-    // `currentModel()`, `currentOperation()`, and functions implemented in ZModel whose bodies call none. (A
-    // call with an omitted argument is compiled as SQL, where a collection of it has no items.)
+    // `currentModel()`, `currentOperation()`, and functions implemented in ZModel whose bodies call none,
+    // with no omitted arguments that aren't null there (see `isOmittedNull`).
     private callsSqlFunction(expr: Expression): boolean {
         return new SchemaUtils.MatchingExpressionVisitor((e) => {
             if (!ExpressionUtils.isCall(e) || EVALUATED_BUILTINS.includes(e.function)) {
@@ -1160,9 +1157,19 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
             }
             const funcDef = this.getOwn(this.schema.functions, e.function);
             return (
-                !funcDef?.body || (e.args?.length ?? 0) < funcDef.params.length || this.callsSqlFunction(funcDef.body)
+                !funcDef?.body ||
+                funcDef.params.slice(e.args?.length ?? 0).some((param) => !this.isOmittedNull(param)) ||
+                this.callsSqlFunction(funcDef.body)
             );
         }).find(expr);
+    }
+
+    // Whether an omitted optional argument of the parameter is evaluated in JavaScript as null, like a
+    // missing value of `auth()`. Compiled as SQL, an omitted list is a collection with no items, and an
+    // omitted row one whose fields are all null, with no related rows: `ExpressionEvaluator` can't tell
+    // them from null.
+    private isOmittedNull(param: ParamDef) {
+        return !param.array && !QueryUtils.getModel(this.schema, param.type);
     }
 
     /**
