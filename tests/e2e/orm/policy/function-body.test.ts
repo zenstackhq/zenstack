@@ -398,6 +398,72 @@ describe('functions implemented in ZModel', () => {
         await expect(db.$setAuth({ id: 1, memberships: [] }).post.findMany()).resolves.toEqual([]);
     });
 
+    it('reads collections of an omitted custom type argument like those of a missing `auth()` value', async () => {
+        const db = await createPolicyTestClient(
+            `
+            type Tag {
+                name String?
+            }
+
+            type Profile {
+                tags Tag[]
+            }
+
+            type Membership {
+                level Int?
+            }
+
+            type Auth {
+                id          Int
+                profile     Profile?
+                memberships Membership[]
+                @@auth
+            }
+
+            function noTags(p: Profile?): Boolean {
+                p.tags^[t, true]
+            }
+
+            model Post {
+                id Int @id
+                @@allow('create', true)
+                @@allow('read', noTags())
+            }
+
+            model Article {
+                id Int @id
+                @@allow('create', true)
+                @@allow('read', auth().memberships?[noTags()])
+            }
+
+            model Note {
+                id Int @id
+                @@allow('create', true)
+                @@allow('read', auth().profile.tags^[t, true])
+            }
+
+            model Memo {
+                id Int @id
+                @@allow('create', true)
+                @@allow('read', noTags(auth().profile))
+            }
+            `,
+        );
+        const raw = db.$unuseAll() as any;
+        const models = ['post', 'article', 'note', 'memo'];
+        for (const model of models) {
+            await raw[model].create({ data: { id: 1 } });
+        }
+        const count = async (auth: any) => {
+            const client = db.$setAuth(auth) as any;
+            return Promise.all(models.map(async (model) => (await client[model].findMany()).length));
+        };
+        // null wherever the function is called, like reading the collection of a missing value
+        await expect(count({ id: 1, memberships: [{}] })).resolves.toEqual([0, 0, 0, 0]);
+        // with a value, none of its (no) tags match
+        await expect(count({ id: 1, profile: { tags: [] }, memberships: [{}] })).resolves.toEqual([0, 0, 1, 1]);
+    });
+
     it('treats `this` and collection predicate items given to model parameters as not null', async () => {
         const db = await createPolicyTestClient(
             `
@@ -2238,16 +2304,12 @@ describe('functions implemented in ZModel compared and given unusual arguments',
                 @@allow('read', both(f1, f2) == true && not(f1) == false && (f1 == f2) == true)
             }
 
-            function anyEither(a: Boolean, b: Boolean): Any {
-                a || b
-            }
-
             model Memo {
                 id Int     @id
                 f1 Boolean
                 f2 Boolean
                 @@allow('create', true)
-                @@allow('read', either(f1, f2) in [false] && anyEither(f1, f2) != null)
+                @@allow('read', either(f1, f2) in [false] && either(f1, f2) != null)
             }
             `,
         );
@@ -2388,6 +2450,8 @@ describe('functions implemented in ZModel called in predicates over `auth()` val
             // an omitted argument is like a missing value of `auth()`
             ['auth().memberships?[m, !(m.level > auth().min)]', 'notAboveMin(auth().memberships)'],
             [item('!auth().flag'), item('isNot()')],
+            // a function's result passed on, evaluated where it's passed
+            [item('!m.a && always()'), 'noAAnd(auth().memberships, always())'],
         ];
         const model = (kind: string, i: number, rule: string) => {
             const name = `${kind}${i}`;
@@ -2453,6 +2517,14 @@ describe('functions implemented in ZModel called in predicates over `auth()` val
 
             function isNot(x: Boolean?): Boolean {
                 !x
+            }
+
+            function always(): Boolean {
+                true
+            }
+
+            function noAAnd(ms: Membership[], flag: Boolean): Boolean {
+                ms?[m, !m.a && flag]
             }
             ${rules.map(([inline, body], i) => model('Inline', i, inline) + model('Body', i, body)).join('\n')}
             `,

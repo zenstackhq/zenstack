@@ -504,8 +504,13 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
         // called. The predicate itself is compiled in the function's body.
         const { expr: left, context: leftContext } = this.followParam(expr.left, context);
         if (ExpressionUtils.isNull(left)) {
-            // A collection from an omitted optional argument has no items: none of them matches, and
-            // every one of them does.
+            if (this.isReadFromOmittedTypeDef(expr.left, context)) {
+                // A collection read from an omitted custom type value is null, like one read from a
+                // missing value of `auth()`.
+                return ValueNode.createImmediate(null);
+            }
+            // A collection from an omitted optional argument (or a relation of an omitted row) has no
+            // items: none of them matches, and every one of them does.
             return this.transformValue(expr.op !== '?', 'Boolean');
         }
         if (ExpressionUtils.isMember(left) && isBeforeInvocation(left.receiver)) {
@@ -752,8 +757,9 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
     }
 
     // evaluates the parameters whose arguments are values that don't depend on where the function is
-    // called: literals, `auth()` and what's read from it, `currentModel()`, `currentOperation()`, and
-    // lists of them
+    // called: literals, `auth()` and what's read from it, `currentModel()`, `currentOperation()`, lists
+    // of them, and calls of functions implemented in ZModel with such arguments that `ExpressionEvaluator`
+    // can evaluate
     private evaluateValueParams(context: ExpressionTransformerContext) {
         const result: Record<string, unknown> = Object.create(null);
         for (const [name, binding] of Object.entries(context.params ?? {})) {
@@ -765,6 +771,7 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
             } else if (this.isContextFreeValue(expr)) {
                 result[name] = new ExpressionEvaluator().evaluate(expr, {
                     auth: this.auth,
+                    functions: this.schema.functions,
                     operation: argContext.operation,
                     // the model `currentModel()` returns where the argument is passed (see `transformCall`)
                     thisType: argContext.contextValue !== undefined ? argContext.thisType : argContext.modelOrType,
@@ -781,7 +788,7 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
                 ExpressionUtils.isField(e) ||
                 ExpressionUtils.isBinding(e) ||
                 ExpressionUtils.isParam(e) ||
-                (ExpressionUtils.isCall(e) && !EVALUATED_BUILTINS.includes(e.function)),
+                (ExpressionUtils.isCall(e) && this.callsSqlFunction(e)),
         ).find(expr);
     }
 
@@ -1162,6 +1169,15 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
                 this.callsSqlFunction(funcDef.body)
             );
         }).find(expr);
+    }
+
+    // whether the collection is read from a parameter of a custom type, e.g. `p.tags` (with `p` omitted)
+    private isReadFromOmittedTypeDef(expr: Expression, context: ExpressionTransformerContext) {
+        if (!ExpressionUtils.isMember(expr) || !ExpressionUtils.isParam(expr.receiver)) {
+            return false;
+        }
+        const binding = this.getOwn(context.params, expr.receiver.name);
+        return !!binding && this.isTypedJson(binding.param.type);
     }
 
     // Whether an omitted optional argument of the parameter is evaluated in JavaScript as null, like a

@@ -1,5 +1,13 @@
 import { AstUtils, type ValidationAcceptor } from 'langium';
-import { FunctionDecl, isEnum, isFunctionDecl, isInvocationExpr, isNullExpr, isThisExpr } from '../generated/ast';
+import {
+    FunctionDecl,
+    isEnum,
+    isFunctionDecl,
+    isInvocationExpr,
+    isNullExpr,
+    isObjectExpr,
+    isThisExpr,
+} from '../generated/ast';
 import { ExpressionContext } from '../constants';
 import {
     getFunctionExpressionContext,
@@ -38,12 +46,21 @@ export default class FunctionDeclValidator implements AstValidator<FunctionDecl>
     }
 
     // A function of the user's schema is evaluated to a single SQL value, so it must return one
-    // value of a scalar or enum type, or "Any", whose result isn't type checked where it's used.
+    // value of a scalar or enum type, or "Any" (only if implemented in TypeScript), whose result isn't
+    // type checked where it's used.
     private validateReturnType(funcDecl: FunctionDecl, accept: ValidationAcceptor) {
         const returnType = funcDecl.returnType;
         const returnDecl = returnType.reference?.ref;
         if (returnType.array || (returnDecl && !isEnum(returnDecl))) {
             accept('error', 'a function can only return a scalar or enum type, not a list, a model or a custom type', {
+                node: returnType,
+            });
+            return false;
+        }
+        if (funcDecl.body && returnType.type === 'Any') {
+            // what's returned would be whatever the body gives, e.g. a row passed in, which can't be
+            // checked where the function is called
+            accept('error', 'a function implemented in ZModel must declare the type it returns, not `Any`', {
                 node: returnType,
             });
             return false;
@@ -65,6 +82,9 @@ export default class FunctionDeclValidator implements AstValidator<FunctionDecl>
                 accept('error', '`before()` cannot be used in a function body, pass it as an argument instead', {
                     node,
                 });
+            } else if (isObjectExpr(node)) {
+                // not supported in compiled schemas
+                accept('error', 'object expressions cannot be used in a function body', { node });
             }
         }
 
@@ -109,9 +129,6 @@ export default class FunctionDeclValidator implements AstValidator<FunctionDecl>
         let assignable: boolean;
         if (bodyType.array) {
             assignable = false;
-        } else if (returnType.type === 'Any') {
-            // any single scalar or enum value, but not a row or an object
-            assignable = isEnum(bodyType.decl) || (typeof bodyType.decl === 'string' && bodyType.decl !== 'Object');
         } else if (isEnum(returnRef)) {
             assignable = bodyType.decl === returnRef;
         } else {

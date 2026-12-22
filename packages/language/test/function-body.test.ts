@@ -270,8 +270,8 @@ describe('Function body tests', () => {
         );
     });
 
-    it('accepts Any as the return type', async () => {
-        await loadSchema(
+    it('rejects Any as the return type', async () => {
+        await loadSchemaWithError(
             withDocument(
                 `
                 function anything(user: User): Any {
@@ -280,6 +280,18 @@ describe('Function body tests', () => {
                 `,
                 `@@allow('read', anything(auth()) == ADMIN)`,
             ),
+            'a function implemented in ZModel must declare the type it returns, not `Any`',
+        );
+        await loadSchemaWithError(
+            withDocument(
+                `
+                function identity(x: Any): Any {
+                    x
+                }
+                `,
+                `@@allow('read', identity(this) != null)`,
+            ),
+            'a function implemented in ZModel must declare the type it returns, not `Any`',
         );
     });
 
@@ -470,42 +482,19 @@ describe('Function body tests', () => {
         );
     });
 
-    it('returns only scalar or enum values from functions returning `Any`', async () => {
-        await loadSchema(
+    it('rejects object expressions in bodies', async () => {
+        await loadSchemaWithError(
             withDocument(
                 `
-                function roleOf(u: User): Any {
-                    u.role
-                }
+                function takes(x: Any): Boolean
 
-                function titleOf(d: Document): Any {
-                    d.title
+                function f(): Boolean {
+                    takes({ key: 1 })
                 }
                 `,
-                `@@allow('read', roleOf(auth()) == ADMIN && titleOf(this) == 'x')`,
+                `@@allow('read', true)`,
             ),
-        );
-        await loadSchemaWithError(
-            withDocument(
-                `
-                function identity(u: User): Any {
-                    u
-                }
-                `,
-                `@@allow('read', identity(auth()) != null)`,
-            ),
-            'the function body is not assignable to the declared return type',
-        );
-        await loadSchemaWithError(
-            withDocument(
-                `
-                function obj(): Any {
-                    { key: 1 }
-                }
-                `,
-                `@@allow('read', obj() != null)`,
-            ),
-            'the function body is not assignable to the declared return type',
+            'object expressions cannot be used in a function body',
         );
     });
 
