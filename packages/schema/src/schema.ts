@@ -121,12 +121,13 @@ export type FunctionDef = {
     returnType: string;
 
     /**
-     * The body of a function implemented in ZModel. Its parameters are referenced as bindings named
-     * after them, and a call is evaluated by replacing them with the call's arguments. An omitted
-     * optional argument is null, like a null field: SQL's null semantics apply to it, e.g. `!flag` is
-     * null, not true, while a collection predicate over an omitted list is evaluated as over an empty
-     * one. Passed on to a model parameter of a function implemented in TypeScript, it's a row whose
-     * fields are all null, like `auth()` when nobody is signed in.
+     * The body of a function implemented in ZModel. Its parameters are referenced as `param`
+     * expressions, bound to the call's arguments. An omitted optional argument is null, like a null
+     * field: SQL's null semantics apply to it, e.g. `!flag` is null, not true (in a predicate over
+     * `auth()` values, evaluated in JavaScript, it's like a missing value of `auth()`), while a
+     * collection predicate over an omitted list is evaluated as over an empty one. Passed on to a model
+     * parameter of a function implemented in TypeScript, it's a row whose fields are all null, like
+     * `auth()` when nobody is signed in.
      * A function without a body is implemented in TypeScript, in the client's `functions` option.
      */
     body?: Expression;

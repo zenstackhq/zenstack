@@ -158,7 +158,12 @@ type ParamBinding = {
     // the argument, or null for an omitted optional one
     arg: Expression;
     context: ExpressionTransformerContext;
+    // whether the parameter is a list
+    array?: boolean;
 };
+
+// built-in functions that `ExpressionEvaluator` evaluates
+const EVALUATED_BUILTINS = ['auth', 'currentModel', 'currentOperation'];
 
 // a registry of expression handlers marked with @expr
 const expressionHandlers = new Map<string, PropertyDescriptor>();
@@ -748,18 +753,24 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
     }
 
     // evaluates the parameters whose arguments are values that don't depend on where the function is
-    // called: literals, `auth()` and what's read from it, and lists of them
+    // called: literals, `auth()` and what's read from it, `currentModel()`, `currentOperation()`, and
+    // lists of them
     private evaluateValueParams(context: ExpressionTransformerContext) {
         const result: Record<string, unknown> = Object.create(null);
-        for (const name of Object.keys(context.params ?? {})) {
-            const { expr } = this.followParam(ExpressionUtils.param(name), context);
-            // An omitted optional argument isn't evaluated: compiled as SQL, a collection of it has no
-            // items, unlike a missing value of `auth()` (`ExpressionEvaluator` can't tell them apart).
-            if (!ExpressionUtils.isNull(expr) && this.isContextFreeValue(expr)) {
+        for (const [name, binding] of Object.entries(context.params ?? {})) {
+            const { expr, context: argContext } = this.followParam(ExpressionUtils.param(name), context);
+            if (ExpressionUtils.isNull(expr)) {
+                // An omitted optional argument is null, like a missing value of `auth()`, except a list:
+                // compiled as SQL, a collection of it has no items (`ExpressionEvaluator` can't tell them apart).
+                if (!binding.array) {
+                    result[name] = null;
+                }
+            } else if (this.isContextFreeValue(expr)) {
                 result[name] = new ExpressionEvaluator().evaluate(expr, {
                     auth: this.auth,
-                    operation: context.operation,
-                    thisType: context.thisType,
+                    operation: argContext.operation,
+                    // the model `currentModel()` returns where the argument is passed (see `transformCall`)
+                    thisType: argContext.contextValue !== undefined ? argContext.thisType : argContext.modelOrType,
                 });
             }
         }
@@ -773,7 +784,7 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
                 ExpressionUtils.isField(e) ||
                 ExpressionUtils.isBinding(e) ||
                 ExpressionUtils.isParam(e) ||
-                (ExpressionUtils.isCall(e) && e.function !== 'auth'),
+                (ExpressionUtils.isCall(e) && !EVALUATED_BUILTINS.includes(e.function)),
         ).find(expr);
     }
 
@@ -969,7 +980,11 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
         const params: Record<string, ParamBinding> = Object.create(null);
         funcDef.params.forEach((param, i) => {
             // an omitted optional argument is null
-            params[param.name] = { arg: expr.args?.[i] ?? ExpressionUtils._null(), context: callContext };
+            params[param.name] = {
+                arg: expr.args?.[i] ?? ExpressionUtils._null(),
+                context: callContext,
+                array: param.array,
+            };
         });
         invariant(funcDef.body, 'function has no body');
         // The body reads no fields of its own outside of collection predicates, and sees none of the
@@ -1140,7 +1155,7 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
     // call with an omitted argument is compiled as SQL, where a collection of it has no items.)
     private callsSqlFunction(expr: Expression): boolean {
         return new SchemaUtils.MatchingExpressionVisitor((e) => {
-            if (!ExpressionUtils.isCall(e) || ['auth', 'currentModel', 'currentOperation'].includes(e.function)) {
+            if (!ExpressionUtils.isCall(e) || EVALUATED_BUILTINS.includes(e.function)) {
                 return false;
             }
             const funcDef = this.getOwn(this.schema.functions, e.function);

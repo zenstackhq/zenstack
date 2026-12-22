@@ -2310,14 +2310,25 @@ describe('functions implemented in ZModel compared and given unusual arguments',
 describe('functions implemented in ZModel called in predicates over `auth()` values', () => {
     it('evaluates them like the expressions written in place of the calls', async () => {
         // pairs of rules written in place and through functions; `$model` is the name of the rule's model
+        const item = (rule: string) => `auth().memberships?[m, ${rule}]`;
         const rules: [string, string][] = [
-            ['m.a || m.b', 'either(m.a, m.b)'],
-            ['!m.a', 'not(m.a)'],
-            ['!(m.level > 1)', 'notAbove(m.level, 1)'],
-            ["m.tags^[t, t.name == 'x']", "noTagNamed(m.tags, 'x')"],
-            ["currentModel('lower') == '$model' && currentOperation('upper') == 'READ'", "isModel('$model')"],
+            [item('m.a || m.b'), item('either(m.a, m.b)')],
+            [item('!m.a'), item('not(m.a)')],
+            [item('!(m.level > 1)'), item('notAbove(m.level, 1)')],
+            [item("m.tags^[t, t.name == 'x']"), item("noTagNamed(m.tags, 'x')")],
+            [
+                item("currentModel('lower') == '$model' && currentOperation('upper') == 'READ'"),
+                item("isModel('$model')"),
+            ],
             // reading `this` compiles the predicate to SQL for each item
-            ["currentModel('lower') == '$model' && this.id > 0", "isModel('$model') && this.id > 0"],
+            [item("currentModel('lower') == '$model' && this.id > 0"), item("isModel('$model') && this.id > 0")],
+            // `currentOperation()` passed on, evaluated where it's passed
+            [
+                item("!m.a && currentOperation('upper') == 'READ'"),
+                "noAWhen(auth().memberships, currentOperation('upper'))",
+            ],
+            // an omitted argument is like a missing value of `auth()`
+            ['auth().memberships?[m, !(m.level > auth().min)]', 'notAboveMin(auth().memberships)'],
         ];
         const model = (kind: string, i: number, rule: string) => {
             const name = `${kind}${i}`;
@@ -2325,7 +2336,7 @@ describe('functions implemented in ZModel called in predicates over `auth()` val
             model ${name} {
                 id Int @id
                 @@allow('create', true)
-                @@allow('read', auth().memberships?[m, ${rule.replaceAll('$model', name.toLowerCase())}])
+                @@allow('read', ${rule.replaceAll('$model', name.toLowerCase())})
             }`;
         };
         const db = await createPolicyTestClient(
@@ -2343,6 +2354,7 @@ describe('functions implemented in ZModel called in predicates over `auth()` val
 
             type Auth {
                 id          Int
+                min         Int?
                 memberships Membership[]
                 @@auth
             }
@@ -2369,6 +2381,14 @@ describe('functions implemented in ZModel called in predicates over `auth()` val
 
             function isModel(n: String): Boolean {
                 currentModel('lower') == n && currentOperation('upper') == 'READ'
+            }
+
+            function noAWhen(ms: Membership[], op: String): Boolean {
+                ms?[m, !m.a && op == 'READ']
+            }
+
+            function notAboveMin(ms: Membership[], min: Int?): Boolean {
+                ms?[m, !(m.level > min)]
             }
             ${rules.map(([inline, body], i) => model('Inline', i, inline) + model('Body', i, body)).join('\n')}
             `,
