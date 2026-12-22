@@ -2285,3 +2285,91 @@ describe('functions implemented in ZModel compared and given unusual arguments',
         await expect(read('editor')).resolves.toEqual([0, 0]);
     });
 });
+
+describe('functions implemented in ZModel called in predicates over `auth()` values', () => {
+    it('evaluates them like the expressions written in place of the calls', async () => {
+        const db = await createPolicyTestClient(
+            `
+            type Tag {
+                name String?
+            }
+
+            type Membership {
+                a       Boolean?
+                b       Boolean?
+                level   Int?
+                tags    Tag[]
+            }
+
+            type Auth {
+                id          Int
+                memberships Membership[]
+                @@auth
+            }
+
+            function either(x: Boolean, y: Boolean): Boolean {
+                x || y
+            }
+
+            function not(x: Boolean): Boolean {
+                !x
+            }
+
+            function above(l: Int, min: Int): Boolean {
+                l > min
+            }
+
+            function notAbove(l: Int, min: Int): Boolean {
+                not(above(l, min))
+            }
+
+            function noTagNamed(ts: Tag[], n: String): Boolean {
+                ts^[t, t.name == n]
+            }
+
+            function isPost(): Boolean {
+                currentModel() == 'Post'
+            }
+
+            model Post {
+                id Int @id
+                @@allow('create', true)
+                @@allow('read', auth().memberships?[m, m.a || m.b])
+                @@allow('read', auth().memberships?[m, !m.a] && auth().memberships?[m, !(m.level > 1)])
+                @@allow('read', auth().memberships?[m, m.tags^[t, t.name == 'x'] && currentModel() == 'Post'])
+            }
+
+            model Article {
+                id Int @id
+                @@allow('create', true)
+                @@allow('read', auth().memberships?[m, either(m.a, m.b)])
+                @@allow('read', auth().memberships?[m, not(m.a)] && auth().memberships?[m, notAbove(m.level, 1)])
+                @@allow('read', auth().memberships?[m, noTagNamed(m.tags, 'x') && isPost()])
+            }
+            `,
+        );
+        await db.$unuseAll().post.create({ data: { id: 1 } });
+        await db.$unuseAll().article.create({ data: { id: 1 } });
+        const read = async (memberships: any[]) => {
+            const client = db.$setAuth({ id: 1, memberships });
+            return [(await client.post.findMany()).length, (await client.article.findMany()).length];
+        };
+
+        // the inline rules are evaluated in JavaScript, where a missing value makes `||`, `!` and `>` null
+        for (const memberships of [
+            [{ a: true }],
+            [{ b: true }],
+            [{ a: false }],
+            [{ level: 1 }],
+            [{ a: false, level: 1 }],
+            [{ a: false, level: 2 }],
+            [{ tags: [{ name: 'x' }] }],
+            [{ tags: [{}] }],
+            [{}],
+            [],
+        ]) {
+            const [inline, body] = await read(memberships);
+            expect(body, JSON.stringify(memberships)).toBe(inline);
+        }
+    });
+});

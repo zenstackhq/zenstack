@@ -8,6 +8,7 @@ import {
     type CallExpression,
     type Expression,
     type FieldExpression,
+    type FunctionDef,
     type LiteralExpression,
     type MemberExpression,
     type UnaryExpression,
@@ -21,6 +22,8 @@ type ExpressionEvaluatorContext = {
     bindingScope?: Record<string, any>;
     // values of the parameters of a function implemented in ZModel, when the expression is (in) its body
     params?: Record<string, any>;
+    // the schema's functions, whose bodies are evaluated when they're implemented in ZModel
+    functions?: Record<string, FunctionDef>;
     operation: CRUD_EXT;
     thisType: string;
 };
@@ -62,6 +65,17 @@ export class ExpressionEvaluator {
             return context.thisType;
         } else if (expr.function === 'currentOperation') {
             return context.operation;
+        } else if (context.functions && Object.hasOwn(context.functions, expr.function)) {
+            // a function implemented in ZModel: its body is evaluated with the values of the arguments, like
+            // the expression it is when written in place of the call
+            const funcDef = context.functions[expr.function]!;
+            invariant(funcDef.body, `Function "${expr.function}" isn't implemented in ZModel`);
+            const params: Record<string, any> = Object.create(null);
+            funcDef.params.forEach((param, i) => {
+                const arg = expr.args?.[i];
+                params[param.name] = arg ? this.evaluate(arg, context) : null;
+            });
+            return this.evaluate(funcDef.body, { ...context, thisValue: undefined, bindingScope: undefined, params });
         } else {
             throw new Error(`Unsupported call expression function: ${expr.function}`);
         }

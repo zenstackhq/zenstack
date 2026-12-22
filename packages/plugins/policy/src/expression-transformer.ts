@@ -692,6 +692,7 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
                     thisValue: context.contextValue,
                     bindingScope: this.getEvaluationBindingScope(context.bindingScope),
                     params: Object.assign(Object.create(null), params, { $receiver: receiver }),
+                    functions: this.schema.functions,
                     operation: context.operation,
                     thisType: context.thisType,
                 },
@@ -1132,11 +1133,19 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
 
     // #region custom function arguments
 
-    // checks if the expression calls a function other than the few `ExpressionEvaluator` can evaluate
-    private callsSqlFunction(expr: Expression) {
-        return new SchemaUtils.MatchingExpressionVisitor(
-            (e) => ExpressionUtils.isCall(e) && !['auth', 'currentModel', 'currentOperation'].includes(e.function),
-        ).find(expr);
+    // Checks if the expression calls a function that `ExpressionEvaluator` can't evaluate: any but `auth()`,
+    // `currentModel()`, `currentOperation()`, and functions implemented in ZModel whose bodies call none. (A
+    // call with an omitted argument is compiled as SQL, where a collection of it has no items.)
+    private callsSqlFunction(expr: Expression): boolean {
+        return new SchemaUtils.MatchingExpressionVisitor((e) => {
+            if (!ExpressionUtils.isCall(e) || ['auth', 'currentModel', 'currentOperation'].includes(e.function)) {
+                return false;
+            }
+            const funcDef = this.getOwn(this.schema.functions, e.function);
+            return (
+                !funcDef?.body || (e.args?.length ?? 0) < funcDef.params.length || this.callsSqlFunction(funcDef.body)
+            );
+        }).find(expr);
     }
 
     /**
