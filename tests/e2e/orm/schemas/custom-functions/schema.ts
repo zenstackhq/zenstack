@@ -191,7 +191,7 @@ export class SchemaType implements SchemaDef {
                 { name: "age", type: "Age" },
                 { name: "years", type: "Int" }
             ],
-            returnType: "Age"
+            returnType: "Int"
         },
         isShort: {
             params: [
@@ -220,6 +220,13 @@ export class SchemaType implements SchemaDef {
                 { name: "meta", type: "Meta" }
             ],
             returnType: "Boolean"
+        },
+        isAdult: {
+            params: [
+                { name: "user", type: "User" }
+            ],
+            returnType: "Boolean",
+            body: ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.param("user"), ["age"]), ">=", ExpressionUtils.literal(18))
         }
     } as const;
     plugins = {};

@@ -23,6 +23,7 @@ import {
     isEnum,
     isEnumField,
     isFunctionDecl,
+    isFunctionParam,
     isInvocationExpr,
     isLiteralExpr,
     isMemberAccessExpr,
@@ -290,8 +291,9 @@ export class TsSchemaGenerator {
             );
         }
 
-        // custom functions
-        const functions = model.declarations.filter(isFunctionDecl);
+        // custom functions; a lite schema has no access policies, the only users of functions
+        // implemented in ZModel
+        const functions = model.declarations.filter(isFunctionDecl).filter((f) => !lite || !f.body);
         if (functions.length > 0) {
             members.push(
                 ts.factory.createPropertyDeclaration(
@@ -1266,8 +1268,9 @@ export class TsSchemaGenerator {
                                     func.returnType.type ?? func.returnType.reference!.$refText,
                                 ),
                             ),
-                            ...(func.returnType.array
-                                ? [ts.factory.createPropertyAssignment('returnArray', ts.factory.createTrue())]
+                            // a function implemented in ZModel carries its body
+                            ...(func.body
+                                ? [ts.factory.createPropertyAssignment('body', this.createExpression(func.body))]
                                 : []),
                         ],
                         true,
@@ -1418,35 +1421,42 @@ export class TsSchemaGenerator {
 
     private createRefExpression(expr: ReferenceExpr): any {
         const target = expr.target.ref;
-        return match(target)
-            .when(isDataField, () =>
-                this.createExpressionUtilsCall('field', [this.createLiteralNode(expr.target.$refText)]),
-            )
-            .when(isEnumField, (field) =>
-                this.createExpressionUtilsCall('enum', [
-                    this.createLiteralNode(field.$container.name),
-                    this.createLiteralNode(field.name),
-                ]),
-            )
-            .when(isCollectionPredicateBinding, () =>
-                this.createExpressionUtilsCall('binding', [this.createLiteralNode(expr.target.$refText)]),
-            )
-            .when(isEnum, () =>
-                this.createExpressionUtilsCall('array', [
-                    this.createLiteralNode(expr.target.$refText),
-                    ts.factory.createArrayLiteralExpression(
-                        (target as Enum).fields.map((field) =>
-                            this.createExpressionUtilsCall('enum', [
-                                this.createLiteralNode((target as Enum).name),
-                                this.createLiteralNode(field.name),
-                            ]),
+        return (
+            match(target)
+                .when(isDataField, () =>
+                    this.createExpressionUtilsCall('field', [this.createLiteralNode(expr.target.$refText)]),
+                )
+                .when(isEnumField, (field) =>
+                    this.createExpressionUtilsCall('enum', [
+                        this.createLiteralNode(field.$container.name),
+                        this.createLiteralNode(field.name),
+                    ]),
+                )
+                .when(isCollectionPredicateBinding, () =>
+                    this.createExpressionUtilsCall('binding', [this.createLiteralNode(expr.target.$refText)]),
+                )
+                // a parameter referenced in a function's body, which reads the argument the function is
+                // called with
+                .when(isFunctionParam, () =>
+                    this.createExpressionUtilsCall('param', [this.createLiteralNode(expr.target.$refText)]),
+                )
+                .when(isEnum, () =>
+                    this.createExpressionUtilsCall('array', [
+                        this.createLiteralNode(expr.target.$refText),
+                        ts.factory.createArrayLiteralExpression(
+                            (target as Enum).fields.map((field) =>
+                                this.createExpressionUtilsCall('enum', [
+                                    this.createLiteralNode((target as Enum).name),
+                                    this.createLiteralNode(field.name),
+                                ]),
+                            ),
                         ),
-                    ),
-                ]),
-            )
-            .otherwise(() => {
-                throw Error(`Unsupported reference type: ${expr.target.$refText}`);
-            });
+                    ]),
+                )
+                .otherwise(() => {
+                    throw Error(`Unsupported reference type: ${expr.target.$refText}`);
+                })
+        );
     }
 
     private createCallExpression(expr: InvocationExpr) {

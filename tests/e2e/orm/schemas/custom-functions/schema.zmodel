@@ -20,7 +20,7 @@ type Age with Int {
     this Int @gte(0)
 }
 
-function ageAfter(age: Age, years: Int): Age
+function ageAfter(age: Age, years: Int): Int
 
 function isShort(text: String, max: Int?): Boolean
 
@@ -29,6 +29,11 @@ function hasRole(role: Role, tags: String[]): Boolean
 function canManage(user: User, doc: Document): Boolean
 
 function hasMember(members: Membership[], meta: Meta): Boolean
+
+// implemented in ZModel, so it takes no TypeScript implementation
+function isAdult(user: User): Boolean {
+    user.age >= 18
+}
 
 model User {
     id          Int          @id @default(autoincrement())

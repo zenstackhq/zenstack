@@ -1,4 +1,4 @@
-import { invariant } from '@zenstackhq/common-helpers';
+import { invariant, lowerCaseFirst, upperCaseFirst } from '@zenstackhq/common-helpers';
 import type { CRUD_EXT } from '@zenstackhq/orm';
 import {
     ExpressionUtils,
@@ -8,6 +8,7 @@ import {
     type CallExpression,
     type Expression,
     type FieldExpression,
+    type FunctionDef,
     type LiteralExpression,
     type MemberExpression,
     type UnaryExpression,
@@ -19,6 +20,10 @@ type ExpressionEvaluatorContext = {
     thisValue?: any;
     // scope for resolving references to collection predicate bindings
     bindingScope?: Record<string, any>;
+    // values of the parameters of a function implemented in ZModel, when the expression is (in) its body
+    params?: Record<string, any>;
+    // the schema's functions, whose bodies are evaluated when they're implemented in ZModel
+    functions?: Record<string, FunctionDef>;
     operation: CRUD_EXT;
     thisType: string;
 };
@@ -39,6 +44,13 @@ export class ExpressionEvaluator {
             .when(ExpressionUtils.isUnary, (expr) => this.evaluateUnary(expr, context))
             .when(ExpressionUtils.isCall, (expr) => this.evaluateCall(expr, context))
             .when(ExpressionUtils.isBinding, (expr) => this.evaluateBinding(expr, context))
+            .when(ExpressionUtils.isParam, (expr) => {
+                invariant(
+                    context.params && Object.hasOwn(context.params, expr.name),
+                    `Unresolved parameter: ${expr.name}`,
+                );
+                return context.params[expr.name];
+            })
             .when(ExpressionUtils.isThis, () => context.thisValue)
             .when(ExpressionUtils.isNull, () => null)
             .exhaustive();
@@ -46,13 +58,40 @@ export class ExpressionEvaluator {
         return result ?? null;
     }
 
+    // applies the casing argument of `currentModel()` or `currentOperation()`, like their implementations
+    private applyCasing(value: string, expr: CallExpression, context: ExpressionEvaluatorContext) {
+        const casing = expr.args?.[0] ? this.evaluate(expr.args[0], context) : undefined;
+        return match(casing)
+            .with(undefined, 'original', () => value)
+            .with('upper', () => value.toUpperCase())
+            .with('lower', () => value.toLowerCase())
+            .with('capitalize', () => upperCaseFirst(value))
+            .with('uncapitalize', () => lowerCaseFirst(value))
+            .otherwise(() => {
+                throw new Error(
+                    `Invalid casing value: ${casing}. Must be "original", "upper", "lower", "capitalize", or "uncapitalize".`,
+                );
+            });
+    }
+
     private evaluateCall(expr: CallExpression, context: ExpressionEvaluatorContext): any {
         if (expr.function === 'auth') {
             return context.auth;
         } else if (expr.function === 'currentModel') {
-            return context.thisType;
+            return this.applyCasing(context.thisType, expr, context);
         } else if (expr.function === 'currentOperation') {
-            return context.operation;
+            return this.applyCasing(context.operation, expr, context);
+        } else if (context.functions && Object.hasOwn(context.functions, expr.function)) {
+            // a function implemented in ZModel: its body is evaluated with the values of the arguments, like
+            // the expression it is when written in place of the call
+            const funcDef = context.functions[expr.function]!;
+            invariant(funcDef.body, `Function "${expr.function}" isn't implemented in ZModel`);
+            const params: Record<string, any> = Object.create(null);
+            funcDef.params.forEach((param, i) => {
+                const arg = expr.args?.[i];
+                params[param.name] = arg ? this.evaluate(arg, context) : null;
+            });
+            return this.evaluate(funcDef.body, { ...context, thisValue: undefined, bindingScope: undefined, params });
         } else {
             throw new Error(`Unsupported call expression function: ${expr.function}`);
         }

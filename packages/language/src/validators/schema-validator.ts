@@ -1,6 +1,6 @@
 import type { LangiumDocuments, ValidationAcceptor } from 'langium';
-import { PLUGIN_MODULE_NAME, STD_LIB_MODULE_NAME } from '../constants';
 import { isDataSource, isFunctionDecl, type Model } from '../generated/ast';
+import type { LibraryDocuments } from '../library-documents';
 import { getAllDeclarationsIncludingImports, resolveImport, resolveTransitiveImports } from '../utils';
 import { validateDuplicatedDeclarations, type AstValidator } from './common';
 
@@ -8,7 +8,10 @@ import { validateDuplicatedDeclarations, type AstValidator } from './common';
  * Validates toplevel schema.
  */
 export default class SchemaValidator implements AstValidator<Model> {
-    constructor(protected readonly documents: LangiumDocuments) {}
+    constructor(
+        protected readonly documents: LangiumDocuments,
+        protected readonly libraryDocuments: LibraryDocuments,
+    ) {}
 
     validate(model: Model, accept: ValidationAcceptor) {
         this.validateImports(model, accept);
@@ -18,18 +21,14 @@ export default class SchemaValidator implements AstValidator<Model> {
 
         const importedNames = new Set(importedModels.flatMap((m) => m.declarations.map((d) => d.name)));
 
-        const isProvidedDocument = (path: string | undefined) => {
-            const fileName = path?.split('/').pop();
-            return fileName === STD_LIB_MODULE_NAME || fileName === PLUGIN_MODULE_NAME;
-        };
-        const isUserSchema = !isProvidedDocument(model.$document?.uri.path);
+        const isUserSchema = !this.libraryDocuments.isLibraryDocument(model.$document?.uri);
 
         // Function names must be unique across the schema, the standard library, and plugins,
         // because calls and implementations are matched by name only.
-        const providedFunctionNames = new Set(
+        const libraryFunctionNames = new Set(
             isUserSchema && model.declarations.some(isFunctionDecl)
                 ? this.documents.all
-                      .filter((doc) => isProvidedDocument(doc.uri.path))
+                      .filter((doc) => this.libraryDocuments.isLibraryDocument(doc.uri))
                       .flatMap((doc) => (doc.parseResult.value as Model).declarations.filter(isFunctionDecl))
                       .map((decl) => decl.name)
                       .toArray()
@@ -42,7 +41,7 @@ export default class SchemaValidator implements AstValidator<Model> {
                     node: declaration,
                     property: 'name',
                 });
-            } else if (isFunctionDecl(declaration) && providedFunctionNames.has(declaration.name)) {
+            } else if (isFunctionDecl(declaration) && libraryFunctionNames.has(declaration.name)) {
                 accept('error', `A function named "${declaration.name}" is already declared by ZenStack or a plugin`, {
                     node: declaration,
                     property: 'name',

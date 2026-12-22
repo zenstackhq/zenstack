@@ -560,6 +560,93 @@ describe('custom function tests', () => {
         });
     });
 
+    describe('collection predicate items as arguments', () => {
+        const schema = `
+        function isHigh(m: Membership): Boolean
+        function isActiveUser(m: Membership): Boolean
+
+        model User {
+            id          Int          @id
+            active      Boolean
+            memberships Membership[]
+            @@allow('all', true)
+        }
+
+        model Membership {
+            id     Int      @id
+            level  Int
+            user   User     @relation(fields: [userId], references: [id])
+            userId Int
+            doc    Document @relation(fields: [docId], references: [id])
+            docId  Int
+            @@allow('all', true)
+        }
+
+        model Document {
+            id      Int          @id
+            kind    String
+            members Membership[]
+            @@allow('create', true)
+            @@allow('read', kind == 'rows' && members?[m, isHigh(m) && isActiveUser(m)])
+            @@allow('read', kind == 'auth' && auth().memberships?[m, isHigh(m) && m.docId == this.id])
+        }
+        `;
+
+        const functions = {
+            isHigh: (eb: any, [m]: any[]) => eb(m.field('level'), '>', 5),
+            isActiveUser: (eb: any, [m]: any[]) => eb(m.relation('user').field('active'), '=', eb.lit(true)),
+        };
+
+        it('takes an item read from a relation', async () => {
+            const db = await createPolicyTestClient(schema, { functions } as any);
+            const raw = db.$unuseAll();
+            await raw.user.createMany({
+                data: [
+                    { id: 1, active: true },
+                    { id: 2, active: false },
+                ],
+            });
+            await raw.document.createMany({
+                data: [
+                    { id: 1, kind: 'rows' },
+                    { id: 2, kind: 'rows' },
+                    { id: 3, kind: 'rows' },
+                ],
+            });
+            await raw.membership.createMany({
+                data: [
+                    { id: 1, level: 9, userId: 1, docId: 1 },
+                    { id: 2, level: 9, userId: 2, docId: 2 },
+                    { id: 3, level: 1, userId: 1, docId: 3 },
+                ],
+            });
+
+            await expect(db.document.findMany()).resolves.toEqual([expect.objectContaining({ id: 1 })]);
+        });
+
+        it('takes an item of a value of `auth()`', async () => {
+            const db = await createPolicyTestClient(schema, { functions } as any);
+            await db.$unuseAll().document.createMany({
+                data: [
+                    { id: 1, kind: 'auth' },
+                    { id: 2, kind: 'auth' },
+                ],
+            });
+
+            await expect(
+                db
+                    .$setAuth({
+                        id: 1,
+                        memberships: [
+                            { id: 1, level: 9, docId: 1 },
+                            { id: 2, level: 1, docId: 2 },
+                        ],
+                    })
+                    .document.findMany(),
+            ).resolves.toEqual([expect.objectContaining({ id: 1 })]);
+        });
+    });
+
     describe('custom type arguments', () => {
         it('passes typed-JSON fields and auth() members as JSON', async () => {
             const db = await createPolicyTestClient(
@@ -616,7 +703,7 @@ describe('custom function tests', () => {
                     @@auth
                 }
 
-                function ageAfter(age: Age, years: Int): Age
+                function ageAfter(age: Age, years: Int): Int
                 function isOlder(age: Age, than: Age): Boolean
 
                 model Person {
@@ -739,19 +826,14 @@ describe('custom function tests', () => {
         expect(queries.filter((q) => /insert/i.test(q))).toHaveLength(0);
     });
 
-    it('reports a model or custom type value passed to a parameter of another type', async () => {
-        // one model per rule, so that a single database covers all of them
-        const cases = [
-            ['this', 'Doc0'],
-            ['owner', 'Owner'],
-            ['this.owner', 'Owner'],
-            ['meta', 'Meta'],
-            ['auth()', 'Auth'],
-            ['auth().meta', 'Meta'],
-            // scalars are fine
-            ['ownerId) && anything(auth().id) && anything(1', undefined],
-        ] as const;
-
+    it('passes an argument to a parameter of type Any as its own type says', async () => {
+        const received: Record<string, unknown> = {};
+        const shapeOf = (v: any) =>
+            typeof v?.field === 'function'
+                ? `row of ${v.model}`
+                : typeof v?.query === 'function'
+                  ? `rows of ${v.model}`
+                  : 'expression';
         const db = await createPolicyTestClient(
             `
             type Meta {
@@ -764,40 +846,59 @@ describe('custom function tests', () => {
                 @@auth
             }
 
-            function anything(value: Any): Boolean
+            function anything(label: String, value: Any): Boolean
+            function idIs(value: Any, id: Int): Boolean
 
             model Owner {
-                id Int @id @default(autoincrement())
-                ${cases.map((_, i) => `docs${i} Doc${i}[]`).join('\n')}
+                id   Int   @id @default(autoincrement())
+                docs Doc[]
                 @@allow('all', true)
+                @@allow('read', anything('docs', docs) && anything('docs?[d]', docs?[d, anything('d', d)]))
             }
 
-            ${cases
-                .map(
-                    ([arg], i) => `
-            model Doc${i} {
+            model Doc {
                 id      Int    @id @default(autoincrement())
                 meta    Meta   @json
                 owner   Owner? @relation(fields: [ownerId], references: [id])
                 ownerId Int?
-                @@allow('read', anything(${arg}))
-            }`,
-                )
-                .join('\n')}
+                @@allow('create', true)
+                @@allow('read',
+                    anything('this', this) && anything('owner', owner) && anything('meta', meta) &&
+                    anything('auth()', auth()) && anything('auth().meta', auth().meta) &&
+                    anything('ownerId', ownerId) && idIs(this, 1))
+            }
             `,
-            { functions: { anything: (eb: any) => eb.lit(true) } } as any,
+            {
+                functions: {
+                    anything: (eb: any, [label, value]: any[]) => {
+                        received[label.toOperationNode().value ?? label] = shapeOf(value);
+                        return eb.lit(true);
+                    },
+                    // a row is read through its handle
+                    idIs: (eb: any, [value, id]: any[]) => eb(value.field('id'), '=', id),
+                },
+            } as any,
         );
 
-        for (const [i, [, type]] of cases.entries()) {
-            const query = (db as any)[`doc${i}`].findMany();
-            if (type) {
-                await expect(query).rejects.toThrow(
-                    `A value of model or custom type "${type}" is passed to parameter "value" declared as "Any"`,
-                );
-            } else {
-                await expect(query).toResolveTruthy();
-            }
-        }
+        const raw = db.$unuseAll();
+        await raw.owner.create({ data: { id: 1 } });
+        await raw.doc.create({ data: { id: 1, meta: { level: 1 }, ownerId: 1 } });
+        await raw.doc.create({ data: { id: 2, meta: { level: 2 }, ownerId: 1 } });
+
+        const authDb = db.$setAuth({ id: 1, meta: { level: 1 } });
+        await expect(authDb.doc.findMany()).resolves.toEqual([expect.objectContaining({ id: 1 })]);
+        await expect(authDb.owner.findMany()).resolves.toHaveLength(1);
+        expect(received).toEqual({
+            this: 'row of Doc',
+            owner: 'row of Owner',
+            meta: 'expression',
+            'auth()': 'expression',
+            'auth().meta': 'expression',
+            ownerId: 'expression',
+            docs: 'rows of Doc',
+            'docs?[d]': 'expression',
+            d: 'row of Doc',
+        });
     });
 
     it('passes a context of the client, the model and the operation', async () => {
