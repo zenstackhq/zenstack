@@ -2304,12 +2304,16 @@ describe('functions implemented in ZModel compared and given unusual arguments',
                 @@allow('read', both(f1, f2) == true && not(f1) == false && (f1 == f2) == true)
             }
 
+            function isSet(v: Any): Boolean {
+                v != null
+            }
+
             model Memo {
                 id Int     @id
                 f1 Boolean
                 f2 Boolean
                 @@allow('create', true)
-                @@allow('read', either(f1, f2) in [false] && either(f1, f2) != null)
+                @@allow('read', either(f1, f2) in [false] && isSet(either(f1, f2)))
             }
             `,
         );
