@@ -19,6 +19,8 @@ type ExpressionEvaluatorContext = {
     thisValue?: any;
     // scope for resolving references to collection predicate bindings
     bindingScope?: Record<string, any>;
+    // values of the parameters of a function implemented in ZModel, when the expression is (in) its body
+    params?: Record<string, any>;
     operation: CRUD_EXT;
     thisType: string;
 };
@@ -39,6 +41,13 @@ export class ExpressionEvaluator {
             .when(ExpressionUtils.isUnary, (expr) => this.evaluateUnary(expr, context))
             .when(ExpressionUtils.isCall, (expr) => this.evaluateCall(expr, context))
             .when(ExpressionUtils.isBinding, (expr) => this.evaluateBinding(expr, context))
+            .when(ExpressionUtils.isParam, (expr) => {
+                invariant(
+                    context.params && Object.hasOwn(context.params, expr.name),
+                    `Unresolved parameter: ${expr.name}`,
+                );
+                return context.params[expr.name];
+            })
             .when(ExpressionUtils.isThis, () => context.thisValue)
             .when(ExpressionUtils.isNull, () => null)
             .exhaustive();

@@ -180,13 +180,21 @@ describe('Custom function tests', () => {
     });
 
     it('checks models and custom types passed to builtin type parameters', async () => {
-        // "Any" takes anything, such a call is rejected at runtime
-        await loadSchema(
-            withDocument(
-                `function anything(v: Any): Boolean`,
-                `@@allow('read', anything(auth()) && anything(owner) && anything(address))`,
-            ),
-        );
+        // "Any" takes anything, which a function implemented in TypeScript gets as the argument's type says
+        for (const arg of ['title', 'auth()', 'owner', 'this', 'address']) {
+            await loadSchema(withDocument(`function anything(v: Any): Boolean`, `@@allow('read', anything(${arg}))`));
+        }
+        await loadSchema(withDocument(`function anyList(v: Any[]): Boolean`, `@@allow('read', anyList(members))`));
+
+        // plugin functions check their own arguments
+        await loadSchema(withDocument('', `@@allow('read', check(owner))`));
+
+        // a function implemented in ZModel uses it whole
+        for (const arg of ['title', 'owner', 'this', 'address']) {
+            await loadSchema(
+                withDocument(`function isSet(v: Any): Boolean { v != null }`, `@@allow('read', isSet(${arg}))`),
+            );
+        }
 
         await loadSchemaWithError(
             withDocument(`function isPositive(v: Int): Boolean`, `@@allow('read', isPositive(owner))`),
@@ -199,22 +207,67 @@ describe('Custom function tests', () => {
         );
     });
 
-    it('rejects a bare collection predicate binding as an argument', async () => {
-        await loadSchemaWithError(
+    it('accepts a bare collection predicate binding as an argument', async () => {
+        await loadSchema(
             withDocument(`function isMember(m: Membership): Boolean`, `@@allow('read', members?[m, isMember(m)])`),
+        );
+
+        // also for "Any", which a function implemented in TypeScript gets as the argument's type says,
+        // and one implemented in ZModel uses whole
+        await loadSchema(withDocument(`function isAny(x: Any): Boolean`, `@@allow('read', members?[m, isAny(m)])`));
+        await loadSchema(
+            withDocument(`function isSet(x: Any): Boolean { x != null }`, `@@allow('read', members?[m, isSet(m)])`),
+        );
+
+        // but not for a scalar parameter
+        await loadSchemaWithError(
+            withDocument(`function isPositive(x: Int): Boolean`, `@@allow('read', members?[m, isPositive(m)])`),
+            'Collection predicate binding cannot be used without a member access',
+        );
+
+        // nor for ZenStack's functions, nor outside of an argument
+        await loadSchemaWithError(
+            withDocument('', `@@allow('read', members?[m, has(m.doc.members, m)])`),
+            'Collection predicate binding cannot be used without a member access',
+        );
+        await loadSchemaWithError(
+            withDocument('', `@@allow('read', members?[m, contains(m, 'a')])`),
+            'Collection predicate binding cannot be used without a member access',
+        );
+        await loadSchemaWithError(
+            withDocument('', `@@allow('read', members?[m, m == null])`),
             'Collection predicate binding cannot be used without a member access',
         );
     });
 
-    it('rejects model and custom type return types', async () => {
+    it('rejects return types other than a single scalar or enum value', async () => {
+        const error = 'a function can only return a scalar or enum type, not a list, a model or a custom type';
+        await loadSchemaWithError(withDocument(`function owner(doc: Document): User`, ``), error);
+        await loadSchemaWithError(withDocument(`function location(doc: Document): Address`, ``), error);
+        await loadSchemaWithError(withDocument(`function tagsOf(doc: Document): String[]`, ``), error);
+        await loadSchemaWithError(withDocument(`function rolesOf(doc: Document): Role[]`, ``), error);
         await loadSchemaWithError(
-            withDocument(`function owner(doc: Document): User`, ``),
-            'a function can only return a scalar or enum type',
+            withDocument(
+                `
+                type Age with Int {
+                    this Int @gte(0)
+                }
+                function ageOf(score: Int): Age
+                `,
+                ``,
+            ),
+            error,
         );
 
-        await loadSchemaWithError(
-            withDocument(`function location(doc: Document): Address`, ``),
-            'a function can only return a scalar or enum type',
+        await loadSchema(
+            withDocument(
+                `
+                function score(doc: Document): Int
+                function roleOf(doc: Document): Role
+                function anything(doc: Document): Any
+                `,
+                `@@allow('read', score(this) > 1 && roleOf(this) == ADMIN && anything(this) == 1)`,
+            ),
         );
     });
 
@@ -304,11 +357,6 @@ describe('Custom function tests', () => {
                 ${rule}
             }
         `;
-
-        // as a return type
-        await loadSchema(
-            schema(`function ageOf(score: Int): Age`, `@@allow('read', ageOf(score) > 1 && ageOf(score) == age)`),
-        );
 
         // as a parameter type
         await loadSchema(

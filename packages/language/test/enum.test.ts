@@ -76,13 +76,12 @@ describe('Enum tests', () => {
                     id Int @id @default(autoincrement())
                 }
 
+                attribute @@check(_ condition: Boolean)
+
                 model Post {
                     id     String @id
                     status String
-                }
-
-                function Test(status: String): Void {
-                    status in PostStatus
+                    @@check(status in PostStatus)
                 }
             `,
                 /Enum reference can only be used with policy and validation attributes/,

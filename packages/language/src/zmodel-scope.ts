@@ -28,6 +28,8 @@ import {
     isDataFieldAttribute,
     isDataModel,
     isEnumField,
+    isFunctionDecl,
+    isFunctionParam,
     isInvocationExpr,
     isMemberAccessExpr,
     isModel,
@@ -168,12 +170,23 @@ export class ZModelScopeProvider extends DefaultScopeProvider {
                         this.createScopeForContainer(r.type.reference?.ref, globalScope, allowTypeDefScope),
                     )
                     .when(isCollectionPredicateBinding, (r) =>
-                        // build a scope from the collection predicate's collection
+                        // build a scope from the collection predicate's collection, whose items are
+                        // custom type values read from `auth()` if the collection is read from it
+                        // directly, or through a custom type parameter
                         this.createScopeForCollectionPredicateCollection(
                             r.$container.left,
                             globalScope,
-                            allowTypeDefScope,
+                            allowTypeDefScope ||
+                                isAuthOrAuthMemberAccess(r.$container.left) ||
+                                this.isRootedAtTypeDefParam(r.$container.left),
                         ),
+                    )
+                    .when(isFunctionParam, (r) =>
+                        // a parameter of a function, referenced in its body: build a scope with the
+                        // members of its model or custom type
+                        r.type.array
+                            ? EMPTY_SCOPE
+                            : this.createScopeForContainer(r.type.reference?.ref, globalScope, true),
                     )
                     .otherwise(() => EMPTY_SCOPE);
             })
@@ -181,7 +194,12 @@ export class ZModelScopeProvider extends DefaultScopeProvider {
                 // operand is a member access, it must be resolved to a non-array model/typedef type
                 const ref = operand.member.ref;
                 if (isDataField(ref) && !ref.type.array) {
-                    return this.createScopeForContainer(ref.type.reference?.ref, globalScope, allowTypeDefScope);
+                    return this.createScopeForContainer(
+                        ref.type.reference?.ref,
+                        globalScope,
+                        // a custom type parameter holds a value read from `auth()`, like its members
+                        allowTypeDefScope || this.isRootedAtTypeDefParam(operand),
+                    );
                 }
                 return EMPTY_SCOPE;
             })
@@ -217,18 +235,33 @@ export class ZModelScopeProvider extends DefaultScopeProvider {
             currPredicate = AstUtils.getContainerOfType(currPredicate.$container, isCollectionPredicate);
         }
 
-        // build a scope chain: global scope -> bindings' scope -> collection scope
         const globalScope = this.getGlobalScope(this.reflection.getReferenceType(context), context);
-        const parentScope = bindingStack.reduce(
-            (scope, binding) => this.createScopeForNodes([binding], scope),
-            globalScope,
-        );
-
         const collection = collectionPredicate.left;
 
         // TODO: full support of typedef member access
         // typedef's fields are only added to the scope if the access starts with `auth().`
         const allowTypeDefScope = isAuthOrAuthMemberAccess(collection);
+
+        const funcDecl = AstUtils.getContainerOfType(collectionPredicate, isFunctionDecl);
+        if (funcDecl) {
+            // Inside a function's body, names are looked up in: bindings -> the function's parameters ->
+            // the collection's fields -> global scope. The parameters are names the body declares, so
+            // they take precedence over the fields of the items, which are reachable through a binding.
+            // members of a parameter's custom type are in scope, like with member access on it
+            const collectionScope = this.createScopeForCollectionPredicateCollection(
+                collection,
+                globalScope,
+                allowTypeDefScope || this.isRootedAtTypeDefParam(collection),
+            );
+            const paramsScope = this.createScopeForNodes(funcDecl.params, collectionScope);
+            return bindingStack.reduce((scope, binding) => this.createScopeForNodes([binding], scope), paramsScope);
+        }
+
+        // build a scope chain: global scope -> bindings' scope -> collection scope
+        const parentScope = bindingStack.reduce(
+            (scope, binding) => this.createScopeForNodes([binding], scope),
+            globalScope,
+        );
 
         const collectionScope = this.createScopeForCollectionPredicateCollection(
             collection,
@@ -237,6 +270,19 @@ export class ZModelScopeProvider extends DefaultScopeProvider {
         );
 
         return collectionScope;
+    }
+
+    // Whether the expression reads a custom type parameter of a function, which holds a value read from
+    // `auth()` (checked where the function is called). A custom type field of a model parameter is a
+    // JSON column instead, which policies don't read.
+    private isRootedAtTypeDefParam(expr: Expression) {
+        let curr: Expression = expr;
+        while (isMemberAccessExpr(curr)) {
+            curr = curr.operand;
+        }
+        return (
+            isReferenceExpr(curr) && isFunctionParam(curr.target.ref) && isTypeDef(curr.target.ref.type.reference?.ref)
+        );
     }
 
     private createScopeForCollectionPredicateCollection(
@@ -250,6 +296,10 @@ export class ZModelScopeProvider extends DefaultScopeProvider {
                 const ref = expr.target.ref;
                 if (isDataField(ref)) {
                     return this.createScopeForContainer(ref.type.reference?.ref, globalScope, allowTypeDefScope);
+                }
+                if (isFunctionParam(ref)) {
+                    // a list parameter of a function, referenced in its body
+                    return this.createScopeForContainer(ref.type.reference?.ref, globalScope, true);
                 }
                 return EMPTY_SCOPE;
             })

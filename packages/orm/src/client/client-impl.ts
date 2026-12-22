@@ -166,6 +166,25 @@ export class ClientImpl {
         this.$schema = schema;
         this.$options = options;
 
+        // functions implemented in ZModel can't be overridden, by the client or by a plugin
+        const implemented = [
+            // a client derived from another one has the built-in functions in the option as well
+            ...Object.entries(this.$options.functions ?? {})
+                .filter(([name, impl]) => impl !== (BuiltinFunctions as Record<string, unknown>)[name])
+                .map(([name]) => ({ name, source: 'the "functions" option' })),
+            ...(this.$options.plugins ?? []).flatMap((plugin) =>
+                Object.keys(plugin.functions ?? {}).map((name) => ({ name, source: `plugin "${plugin.id}"` })),
+            ),
+        ];
+        for (const { name, source } of implemented) {
+            const def = schema.functions && Object.hasOwn(schema.functions, name) ? schema.functions[name] : undefined;
+            if (def?.body) {
+                throw createConfigError(
+                    `Function "${name}" is implemented in ZModel and can't be given an implementation in ${source}`,
+                );
+            }
+        }
+
         // built-in functions are kept in the same registry as custom function implementations,
         // though they're called with a different context
         const functions: Record<string, unknown> = {

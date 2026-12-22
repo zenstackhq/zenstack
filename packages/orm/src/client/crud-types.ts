@@ -3106,17 +3106,22 @@ type FunctionModelListQuery<
 > = SelectQueryBuilder<ToKyselySchema<Schema> & { [Key in Alias]: ToKyselyModelRows<Schema, Model> }, Alias, {}>;
 
 type MapFunctionParam<Schema extends SchemaDef, Param> = Param extends { type: infer Type extends string }
-    ? Type extends GetModels<Schema>
-        ? Param extends { array: true }
-            ? FunctionModelListArg<Schema, Type>
-            : FunctionModelArg<Schema, Type>
-        : Type extends GetTypeDefs<Schema>
-          ? TypeDefIsPrimitive<Schema, Type> extends true
-              ? // a primitive custom type is a value of its base type
-                Expression<Param extends { array: true } ? MapScalarType<Schema, Type>[] : MapScalarType<Schema, Type>>
-              : // a custom type value is a JSON value, to be read with the database's JSON operators
-                Expression<unknown>
-          : Expression<Param extends { array: true } ? MapType<Schema, Type>[] : MapType<Schema, Type>>
+    ? Type extends 'Any'
+        ? // takes the argument as its own type says: a row, a list of rows, a JSON value or a SQL expression
+          any
+        : Type extends GetModels<Schema>
+          ? Param extends { array: true }
+              ? FunctionModelListArg<Schema, Type>
+              : FunctionModelArg<Schema, Type>
+          : Type extends GetTypeDefs<Schema>
+            ? TypeDefIsPrimitive<Schema, Type> extends true
+                ? // a primitive custom type is a value of its base type
+                  Expression<
+                      Param extends { array: true } ? MapScalarType<Schema, Type>[] : MapScalarType<Schema, Type>
+                  >
+                : // a custom type value is a JSON value, to be read with the database's JSON operators
+                  Expression<unknown>
+            : Expression<Param extends { array: true } ? MapType<Schema, Type>[] : MapType<Schema, Type>>
     : never;
 
 type MapFunctionParams<Schema extends SchemaDef, Params> = Params extends readonly [infer Head, ...infer Rest]

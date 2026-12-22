@@ -253,6 +253,60 @@ function anyOwner(docs: Doc[]): Boolean
         });
     });
 
+    it('generates the bodies of functions implemented in ZModel', async () => {
+        const { schema } = await generateTsSchema(`
+model User {
+    id          Int          @id
+    memberships Membership[]
+}
+
+model Membership {
+    id     Int  @id
+    user   User @relation(fields: [userId], references: [id])
+    userId Int
+    level  Int
+    @@allow('read', isMember(user.memberships, 1))
+}
+
+function isMember(memberships: Membership[], level: Int): Boolean {
+    memberships?[m, m.level >= level && level > 0]
+}
+        `);
+
+        // parameters are referenced as such, and they take precedence over the items' fields
+        expect(schema.functions).toEqual({
+            isMember: {
+                params: [
+                    { name: 'memberships', array: true, type: 'Membership' },
+                    { name: 'level', type: 'Int' },
+                ],
+                returnType: 'Boolean',
+                body: {
+                    kind: 'binary',
+                    op: '?',
+                    left: { kind: 'param', name: 'memberships' },
+                    binding: 'm',
+                    right: {
+                        kind: 'binary',
+                        op: '&&',
+                        left: {
+                            kind: 'binary',
+                            op: '>=',
+                            left: { kind: 'member', receiver: { kind: 'binding', name: 'm' }, members: ['level'] },
+                            right: { kind: 'param', name: 'level' },
+                        },
+                        right: {
+                            kind: 'binary',
+                            op: '>',
+                            left: { kind: 'param', name: 'level' },
+                            right: { kind: 'literal', value: 0 },
+                        },
+                    },
+                },
+            },
+        });
+    });
+
     it('generates no functions when none are declared', async () => {
         const { schema } = await generateTsSchema(`
 model User {

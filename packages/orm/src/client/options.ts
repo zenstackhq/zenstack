@@ -212,8 +212,9 @@ export type ClientOptions<Schema extends SchemaDef> = QueryOptions<Schema> & {
     dialect: Dialect;
 
     /**
-     * Implementations of the custom functions declared in ZModel. Custom functions are used in access
-     * policies, and each one is implemented by building the SQL expression that its call is evaluated to.
+     * Implementations of the custom functions declared in ZModel without a body. Custom functions are
+     * used in access policies, and each one is implemented by building the SQL expression that its call
+     * is evaluated to. A function declared with a body is implemented in ZModel instead.
      *
      * A function without an implementation is reported when a policy that calls it is evaluated.
      */
@@ -398,12 +399,18 @@ export type ProceduresOptions<Schema extends SchemaDef> = Schema extends {
       }
     : {};
 
+// No implementation is accepted when none is needed: an empty object type would accept any.
+type NeverIfEmpty<T> = [keyof T] extends [never] ? never : T;
+
 export type FunctionsOptions<Schema extends SchemaDef> = Schema extends {
     functions: Record<string, FunctionDef>;
 }
-    ? {
-          [Key in GetFunctionNames<Schema>]?: FunctionHandler<Schema, Key>;
-      }
+    ? NeverIfEmpty<{
+          // a function implemented in ZModel takes no TypeScript implementation
+          [Key in GetFunctionNames<Schema> as Schema['functions'][Key] extends { body: object }
+              ? never
+              : Key]?: FunctionHandler<Schema, Key>;
+      }>
     : // A schema that declares no function accepts no implementation. The generic `SchemaDef`
       // (not a concrete schema) accepts any.
       string extends GetModels<Schema>

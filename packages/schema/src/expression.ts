@@ -8,6 +8,7 @@ export type Expression =
     | UnaryExpression
     | BinaryExpression
     | BindingExpression
+    | ParamExpression
     | ThisExpression
     | NullExpression;
 
@@ -45,6 +46,15 @@ export type MemberExpression = {
 
 export type BindingExpression = {
     kind: 'binding';
+    name: string;
+};
+
+/**
+ * A reference to a parameter of a function in the function's body, which reads the argument the
+ * function is called with.
+ */
+export type ParamExpression = {
+    kind: 'param';
     name: string;
 };
 

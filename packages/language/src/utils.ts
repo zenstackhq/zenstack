@@ -65,7 +65,7 @@ export function getAttribute(decl: AttributeTarget, name: string) {
 
 export function isFromStdlib(node: AstNode) {
     const model = AstUtils.getContainerOfType(node, isModel);
-    return !!model && !!model.$document && model.$document.uri.path.endsWith(STD_LIB_MODULE_NAME);
+    return !!model && !!model.$document && model.$document.uri.path.endsWith(`/${STD_LIB_MODULE_NAME}`);
 }
 
 export function isAuthInvocation(node: AstNode) {

@@ -11,18 +11,28 @@ import {
     FunctionParam,
     InvocationExpr,
     isArrayExpr,
+    isCollectionPredicateBinding,
+    isDataField,
     isDataFieldAttribute,
     isDataModel,
     isDataModelAttribute,
     isEnum,
+    isFunctionDecl,
+    isFunctionParam,
+    isInvocationExpr,
+    isMemberAccessExpr,
+    isReferenceExpr,
     isStringLiteral,
     isThisExpr,
+    isTypeDef,
 } from '../generated/ast';
 import {
     getFunctionExpressionContext,
     getLiteral,
     getRecursiveBases,
+    isAuthInvocation,
     isCheckInvocation,
+    isCollectionPredicate,
     isDataFieldReference,
     isDelegateModel,
     isPrimitiveTypeDef,
@@ -61,19 +71,33 @@ export default class FunctionInvocationValidator implements AstValidator<Express
         // find the containing attribute context for the invocation
         let curr: AstNode | undefined = expr.$container;
         let containerAttribute: DataModelAttribute | DataFieldAttribute | undefined;
+        let inFunctionBody = false;
         while (curr) {
             if (isDataModelAttribute(curr) || isDataFieldAttribute(curr)) {
                 containerAttribute = curr;
                 break;
             }
+            if (isFunctionDecl(curr)) {
+                inFunctionBody = true;
+                break;
+            }
             curr = curr.$container;
         }
 
-        // validate the context allowed for the function
-        const exprContext = this.getExpressionContext(containerAttribute);
+        // validate the context allowed for the function: a function body is evaluated as part of
+        // the access policy that calls it
+        const exprContext = inFunctionBody
+            ? ExpressionContext.AccessPolicy
+            : this.getExpressionContext(containerAttribute);
 
         // get the context allowed for the function
         const funcAllowedContext = getFunctionExpressionContext(funcDecl);
+
+        if (funcDecl.body && exprContext !== ExpressionContext.AccessPolicy) {
+            // only the policy plugin expands a function's body
+            accept('error', 'a function implemented in ZModel can only be used in access policies', { node: expr });
+            return;
+        }
 
         if (exprContext && !funcAllowedContext.includes(exprContext)) {
             accept('error', `function "${funcDecl.name}" is not allowed in the current context: ${exprContext}`, {
@@ -152,10 +176,28 @@ export default class FunctionInvocationValidator implements AstValidator<Express
             } else {
                 if (!this.validateInvocationArg(arg, param, accept)) {
                     success = false;
+                } else if (funcDecl.body && !this.isReadFromAuth(arg.value)) {
+                    const paramType = param.type.reference?.ref;
+                    if (isTypeDef(paramType) && !paramType.base) {
+                        // policies read the fields of a custom type from `auth()` only, not from JSON columns
+                        accept(
+                            'error',
+                            `a value of "${paramType.name}" passed to a function implemented in ZModel must be read from \`auth()\``,
+                            { node: arg },
+                        );
+                        success = false;
+                    }
                 }
             }
         }
-        // TODO: do we need to complain for extra arguments?
+        if (funcDecl.body && expr.args.length > funcDecl.params.length) {
+            // a function implemented in ZModel has no use for extra arguments
+            accept('error', `expected at most ${funcDecl.params.length} argument(s)`, {
+                node: expr.args[funcDecl.params.length]!,
+            });
+            success = false;
+        }
+        // TODO: do we need to complain for extra arguments of other functions?
         return success;
     }
 
@@ -240,6 +282,41 @@ export default class FunctionInvocationValidator implements AstValidator<Express
         }
 
         return true;
+    }
+
+    // Whether the value is read from `auth()`, possibly through collection predicate items. A custom
+    // type value passed to a function implemented in ZModel must be, as policies can't read the
+    // fields of a row's custom type columns yet. To be removed when they can:
+    // https://github.com/zenstackhq/zenstack/issues/2984
+    private isReadFromAuth(expr: Expression): boolean {
+        if (isAuthInvocation(expr)) {
+            return true;
+        }
+        if (isMemberAccessExpr(expr)) {
+            return this.isReadFromAuth(expr.operand);
+        }
+        if (!isReferenceExpr(expr)) {
+            return false;
+        }
+        const target = expr.target.ref;
+        if (isFunctionParam(target)) {
+            // a custom type parameter is given a value read from `auth()`, as checked where it's
+            // called; a model one may be given a row, whose custom type fields are JSON columns
+            return isTypeDef(target.type.reference?.ref);
+        }
+        if (isCollectionPredicateBinding(target)) {
+            return isCollectionPredicate(target.$container) && this.isReadFromAuth(target.$container.left);
+        }
+        if (isDataField(target)) {
+            // a bare field is one of the items of the innermost collection predicate, or of `this`
+            let child: AstNode = expr;
+            for (let curr = expr.$container as AstNode | undefined; curr; child = curr, curr = curr.$container) {
+                if (isCollectionPredicate(curr) && curr.right === child) {
+                    return this.isReadFromAuth(curr.left);
+                }
+            }
+        }
+        return false;
     }
 
     // a model can be passed where one of its delegate base models is expected
@@ -427,14 +504,19 @@ export default class FunctionInvocationValidator implements AstValidator<Express
             const policyAttrs = currModel.attributes.filter(
                 (attr) => attr.decl.$refText === '@@allow' || attr.decl.$refText === '@@deny',
             );
-            for (const attr of policyAttrs) {
-                const rule = attr.args[1];
-                if (!rule) {
-                    continue;
-                }
-                AstUtils.streamAst(rule).forEach((node) => {
+            // the rules, and the bodies of the functions implemented in ZModel they call
+            const expressions: AstNode[] = policyAttrs.flatMap((attr) => (attr.args[1] ? [attr.args[1]] : []));
+            const followed = new Set<FunctionDecl>();
+            while (expressions.length > 0) {
+                AstUtils.streamAst(expressions.pop()!).forEach((node) => {
                     if (isCheckInvocation(node)) {
                         tasks.push(node as InvocationExpr);
+                    } else if (isInvocationExpr(node)) {
+                        const func = node.function.ref;
+                        if (func?.body && !followed.has(func)) {
+                            followed.add(func);
+                            expressions.push(func.body);
+                        }
                     }
                 });
             }
