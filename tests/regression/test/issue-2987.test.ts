@@ -106,6 +106,52 @@ model Post {
         await expect(readable([])).resolves.toEqual(empty);
     });
 
+    // `!` (every) and `^` (none) hold over an empty auth list, `?` (some) does not.
+    const innerOperatorCases: [string, { orgId: number }[], number[]][] = [
+        ['?', [{ orgId: 1 }], [1, 2]],
+        ['?', [{ orgId: 1 }, { orgId: 2 }], [1, 2]],
+        ['?', [], []],
+        ['!', [{ orgId: 1 }], [1, 2]],
+        ['!', [{ orgId: 1 }, { orgId: 1 }], [1, 2]],
+        ['!', [{ orgId: 1 }, { orgId: 2 }], []],
+        ['!', [], [1, 2, 3]],
+        ['^', [{ orgId: 1 }], [1, 3]],
+        ['^', [{ orgId: 1 }, { orgId: 2 }], [3]],
+        ['^', [], [1, 2, 3]],
+    ];
+
+    it.each(innerOperatorCases)(
+        'supports the "%s" collection predicate operator inside auth()',
+        async (op, memberships, expected) => {
+            const db = await createPolicyTestClient(schema(`posts?[p, auth().memberships${op}[orgId == p.orgId]]`));
+
+            await db.$unuseAll().user.create({
+                data: {
+                    id: 1,
+                    posts: {
+                        create: [
+                            { id: 1, orgId: 1 },
+                            { id: 2, orgId: 2 },
+                        ],
+                    },
+                },
+            });
+            await db.$unuseAll().user.create({
+                data: { id: 2, posts: { create: [{ id: 3, orgId: 1 }] } },
+            });
+            await db.$unuseAll().user.create({
+                data: { id: 3, posts: { create: [{ id: 4, orgId: 3 }] } },
+            });
+
+            await expect(
+                db
+                    .$setAuth({ id: 1, memberships })
+                    .user.findMany({ orderBy: { id: 'asc' } })
+                    .then((users: any[]) => users.map((u) => u.id)),
+            ).resolves.toEqual(expected);
+        },
+    );
+
     it('reads a relation collection rooted at the enclosing row binding', async () => {
         const db = await createPolicyTestClient(`
 ${authTypes}
@@ -172,18 +218,17 @@ model Post {
 `);
 
         await db.$unuseAll().user.create({
-            data: { id: 1, orgId: 1, posts: { create: [{ id: 1, orgId: 1 }] } },
+            data: { id: 1, orgId: 1, posts: { create: [{ id: 1, orgId: 2 }] } },
         });
         await db.$unuseAll().user.create({
-            data: { id: 2, orgId: 2, posts: { create: [{ id: 2, orgId: 2 }] } },
+            data: { id: 2, orgId: 2, posts: { create: [{ id: 2, orgId: 1 }] } },
         });
 
-        await expect(
-            db
-                .$setAuth({ id: 1, memberships: [{ orgId: 1 }] })
-                .user.findMany({ orderBy: { id: 'asc' } })
-                .then((users: any[]) => users.map((u) => u.id)),
-        ).resolves.toEqual([1]);
+        const readable = async (memberships: { orgId: number }[]) =>
+            (await db.$setAuth({ id: 1, memberships }).user.findMany({ orderBy: { id: 'asc' } })).map((u: any) => u.id);
+
+        await expect(readable([{ orgId: 1 }])).resolves.toEqual([1]);
+        await expect(readable([{ orgId: 2 }])).resolves.toEqual([2]);
     });
 
     it('matches the predicate in a ZModel function body', async () => {
