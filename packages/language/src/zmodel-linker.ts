@@ -48,6 +48,7 @@ import {
     isEnum,
     isEnumField,
     isFunctionParam,
+    isFunctionParamType,
     isNumberLiteral,
     isReferenceExpr,
     isStringLiteral,
@@ -544,6 +545,10 @@ export class ZModelLinker extends DefaultLinker {
             return;
         }
         let nullable = false;
+        if (isFunctionParamType(type) && isFunctionParam(type.$container)) {
+            // an optional parameter is null when its argument is omitted
+            nullable = !!type.$container.optional;
+        }
         if (isDataFieldType(type)) {
             nullable = type.optional;
 

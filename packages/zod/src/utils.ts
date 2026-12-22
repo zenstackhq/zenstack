@@ -333,7 +333,7 @@ export function collectFieldRefs(expr: Expression): Set<string> {
             case 'member':
                 walk(e.receiver);
                 break;
-            // literal / enum / null / this / binding — no field refs
+            // literal / enum / null / this / binding / param — no field refs
         }
     }
     walk(expr);
@@ -432,6 +432,9 @@ function evalExpression(data: any, expr: Expression): unknown {
             return null;
         case 'binding':
             throw new SchemaFactoryError('Binding expression is not supported in validation expressions');
+        case 'param':
+            // functions implemented in ZModel can only be used in access policies
+            throw new SchemaFactoryError('Parameter expression is not supported in validation expressions');
     }
 }
 

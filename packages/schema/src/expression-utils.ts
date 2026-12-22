@@ -3,6 +3,7 @@ import type {
     BinaryExpression,
     BinaryOperator,
     BindingExpression,
+    ParamExpression,
     CallExpression,
     EnumValueExpression,
     Expression,
@@ -55,6 +56,10 @@ export const ExpressionUtils = {
         return { kind: 'binding', name };
     },
 
+    param: (name: string): ParamExpression => {
+        return { kind: 'param', name };
+    },
+
     _this: (): ThisExpression => {
         return { kind: 'this' };
     },
@@ -100,6 +105,8 @@ export const ExpressionUtils = {
     isMember: (value: unknown): value is MemberExpression => ExpressionUtils.is(value, 'member'),
 
     isBinding: (value: unknown): value is BindingExpression => ExpressionUtils.is(value, 'binding'),
+
+    isParam: (value: unknown): value is ParamExpression => ExpressionUtils.is(value, 'param'),
 
     getLiteralValue: (expr: Expression): string | number | boolean | undefined => {
         return ExpressionUtils.isLiteral(expr) ? expr.value : undefined;

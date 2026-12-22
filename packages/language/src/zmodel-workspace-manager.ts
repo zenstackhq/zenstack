@@ -6,18 +6,21 @@ import {
     type LangiumDocumentFactory,
     type WorkspaceFolder,
 } from 'langium';
-import type { LangiumSharedServices } from 'langium/lsp';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { STD_LIB_MODULE_NAME } from './constants';
+import type { LibraryDocuments } from './library-documents';
+import type { ZModelSharedServices } from './module';
 
 export class ZModelWorkspaceManager extends DefaultWorkspaceManager {
     private documentFactory: LangiumDocumentFactory;
+    private libraryDocuments: LibraryDocuments;
 
-    constructor(services: LangiumSharedServices) {
+    constructor(services: ZModelSharedServices) {
         super(services);
         this.documentFactory = services.workspace.LangiumDocumentFactory;
+        this.libraryDocuments = services.workspace.LibraryDocuments;
     }
 
     protected override async loadAdditionalDocuments(
@@ -66,7 +69,9 @@ export class ZModelWorkspaceManager extends DefaultWorkspaceManager {
             console.log(`Using bundled stdlib in extension:`, stdLibPath);
         }
 
-        const stdlib = await this.documentFactory.fromUri(URI.file(stdLibPath));
+        const stdLibUri = URI.file(stdLibPath);
+        this.libraryDocuments.mark(stdLibUri);
+        const stdlib = await this.documentFactory.fromUri(stdLibUri);
         collector(stdlib);
     }
 }

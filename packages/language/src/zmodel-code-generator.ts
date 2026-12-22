@@ -297,7 +297,7 @@ ${ast.fields.map((x) => this.indent + this.generate(x)).join('\n')}${
         const { left: isLeftParenthesis, right: isRightParenthesis } = this.isParenthesesNeededForBinaryExpr(ast);
 
         const collectionPredicate = isCollectionPredicate
-            ? `[${ast.binding ? `${ast.binding}, ${rightExpr}` : rightExpr}]`
+            ? `[${ast.binding ? `${ast.binding.name}, ${rightExpr}` : rightExpr}]`
             : rightExpr;
 
         return `${isLeftParenthesis ? '(' : ''}${this.generate(ast.left)}${
@@ -357,7 +357,7 @@ ${ast.fields.map((x) => this.indent + this.generate(x)).join('\n')}${
     private _generateFunctionDecl(ast: FunctionDecl) {
         const params = ast.params.map((x) => this.generate(x)).join(', ');
         const returnType = ast.returnType ? `: ${this.generate(ast.returnType)}` : '';
-        const body = ast.expression ? ` {\n${this.indent}${this.generate(ast.expression)}\n}` : '';
+        const body = ast.body ? ` {\n${this.indent}${this.generate(ast.body)}\n}` : '';
         const attributes = ast.attributes.map((x) => ` ${this.attribute(x)}`).join('');
         return `function ${ast.name}(${params})${returnType}${body}${attributes}`;
     }

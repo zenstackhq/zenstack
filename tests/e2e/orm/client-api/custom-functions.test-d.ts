@@ -24,6 +24,11 @@ describe('Custom function typing tests', () => {
             // @ts-expect-error function is not declared
             unknownFunction: (eb) => eb.lit(true),
         });
+
+        defineFunctions({
+            // @ts-expect-error function is implemented in ZModel
+            isAdult: (eb) => eb.lit(true),
+        });
     });
 
     it('gives the implementation a context of the client, the model and the operation', () => {
@@ -43,6 +48,38 @@ describe('Custom function typing tests', () => {
         expectTypeOf<ClientOptions<typeof basicSchema>['functions']>().toEqualTypeOf<undefined>();
         // a schema that isn't a concrete one takes any function
         expectTypeOf<NonNullable<ClientOptions<SchemaDef>['functions']>>().toMatchTypeOf<Record<string, unknown>>();
+    });
+
+    it('accepts no implementation when every function is implemented in ZModel', () => {
+        type BodiesOnly = Omit<typeof basicSchema, 'functions'> & {
+            functions: {
+                isAdult: {
+                    params: [{ name: 'age'; type: 'Int' }];
+                    returnType: 'Boolean';
+                    body: { kind: 'literal'; value: true };
+                };
+            };
+        };
+        expectTypeOf<ClientOptions<BodiesOnly>['functions']>().toEqualTypeOf<undefined>();
+    });
+
+    it('types "Any" arguments as any, as they take the argument as its own type says', () => {
+        type AnyParams = Omit<typeof basicSchema, 'functions'> & {
+            functions: {
+                anything: {
+                    params: [{ name: 'value'; type: 'Any' }, { name: 'values'; type: 'Any'; array: true }];
+                    returnType: 'Boolean';
+                };
+            };
+        };
+        const functions: NonNullable<ClientOptions<AnyParams>['functions']> = {
+            anything: (eb, [value, values]) => {
+                expectTypeOf(value).toBeAny();
+                expectTypeOf(values).toBeAny();
+                return eb.lit(true);
+            },
+        };
+        void functions;
     });
 
     it('types scalar arguments as expressions', () => {

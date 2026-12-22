@@ -2713,7 +2713,7 @@ export const ZModelGrammar = (): Grammar => loadedZModelGrammar ?? (loadedZModel
               },
               {
                 "$type": "Assignment",
-                "feature": "expression",
+                "feature": "body",
                 "operator": "=",
                 "terminal": {
                   "$type": "RuleCall",
