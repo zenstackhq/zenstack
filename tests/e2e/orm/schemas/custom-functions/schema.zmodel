@@ -1,0 +1,71 @@
+datasource db {
+    provider = 'postgresql'
+    url = env('DATABASE_URL')
+}
+
+plugin policy {
+    provider = '../../../../../packages/plugins/policy/plugin.zmodel'
+}
+
+enum Role {
+    ADMIN
+    MEMBER
+}
+
+type Meta {
+    level Int
+}
+
+type Age with Int {
+    this Int @gte(0)
+}
+
+function ageAfter(age: Age, years: Int): Int
+
+function isShort(text: String, max: Int?): Boolean
+
+function hasRole(role: Role, tags: String[]): Boolean
+
+function canManage(user: User, doc: Document): Boolean
+
+function hasMember(members: Membership[], meta: Meta): Boolean
+
+// implemented in ZModel, so it takes no TypeScript implementation
+function isAdult(user: User): Boolean {
+    user.age >= 18
+}
+
+model User {
+    id          Int          @id @default(autoincrement())
+    role        Role
+    age         Age
+    tags        String[]
+    docs        Document[]
+    memberships Membership[]
+
+    @@allow('all', true)
+}
+
+model Membership {
+    id     Int      @id @default(autoincrement())
+    user   User     @relation(fields: [userId], references: [id])
+    userId Int
+    doc    Document @relation(fields: [docId], references: [id])
+    docId  Int
+
+    @@allow('all', true)
+}
+
+model Document {
+    id      Int          @id @default(autoincrement())
+    title   String
+    meta    Meta         @json
+    owner   User?        @relation(fields: [ownerId], references: [id])
+    ownerId Int?
+    members Membership[]
+
+    @@allow('create', isShort(title))
+    @@allow('delete', ageAfter(auth().age, 1) > 18)
+    @@allow('read', hasRole(auth().role, auth().tags) || canManage(auth(), this))
+    @@allow('update', hasMember(members, meta))
+}

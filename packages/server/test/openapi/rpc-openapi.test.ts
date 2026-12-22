@@ -289,15 +289,28 @@ describe('RPC OpenAPI spec generation - shared schemas', () => {
         expect(schema.properties.error.required).toContain('message');
     });
 
-    it('_rpcTransactionRequest schema is an array of operation objects', () => {
+    it('_rpcTransactionRequest schema wraps operation objects under "ops"', () => {
         const schema = spec.components.schemas['_rpcTransactionRequest'];
         expect(schema).toBeDefined();
-        expect(schema.type).toBe('array');
-        expect(schema.items).toBeDefined();
-        expect(schema.items.properties.model).toBeDefined();
-        expect(schema.items.properties.op).toBeDefined();
-        expect(schema.items.required).toContain('model');
-        expect(schema.items.required).toContain('op');
+        const envelope = schema.oneOf.find((s: any) => s.type === 'object');
+        expect(envelope.required).toContain('ops');
+        expect(envelope.properties.meta).toBeDefined();
+        const ops = envelope.properties.ops;
+        expect(ops.type).toBe('array');
+        expect(ops.minItems).toBe(1);
+        expect(ops.items.properties.model).toBeDefined();
+        expect(ops.items.properties.op).toBeDefined();
+        expect(ops.items.required).toContain('model');
+        expect(ops.items.required).toContain('op');
+    });
+
+    it('_rpcTransactionRequest schema still describes the legacy bare array of operations', () => {
+        const schema = spec.components.schemas['_rpcTransactionRequest'];
+        expect(schema.oneOf).toHaveLength(2);
+        const legacy = schema.oneOf.find((s: any) => s.type === 'array');
+        expect(legacy.deprecated).toBe(true);
+        expect(legacy.minItems).toBe(1);
+        expect(legacy.items.required).toEqual(['model', 'op']);
     });
 
     it('success responses for model operations are inline (not _rpcSuccessResponse ref)', () => {

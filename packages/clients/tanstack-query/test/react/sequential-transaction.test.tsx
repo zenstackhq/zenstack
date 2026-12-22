@@ -67,6 +67,35 @@ describe('Sequential transaction', () => {
             });
         });
 
+        it('sends operations under "ops" with serialization metadata', async () => {
+            const { wrapper } = createWrapper();
+
+            let capturedBody: any;
+            nock(`${BASE_URL}/api/model/$transaction/sequential`)
+                .post(/.*/, (body: any) => {
+                    capturedBody = body;
+                    return true;
+                })
+                .reply(200, () => ({ data: [{ id: '1' }, { id: '2' }] }));
+
+            const { result: txResult } = renderHook(() => useClientQueries(schema).$transaction.useSequential(), {
+                wrapper,
+            });
+
+            const createdAt = new Date('2025-01-15T00:00:00.000Z');
+            act(() =>
+                txResult.current.mutate([
+                    { model: 'User', op: 'create', args: { data: { email: 'a@b.com' } } },
+                    { model: 'User', op: 'create', args: { data: { email: 'c@d.com', createdAt } } } as any,
+                ]),
+            );
+
+            await waitFor(() => expect(txResult.current.isSuccess).toBe(true));
+            expect(Array.isArray(capturedBody.ops)).toBe(true);
+            expect(capturedBody.ops).toHaveLength(2);
+            expect(capturedBody.meta?.serialization).toBeTruthy();
+        });
+
         it('works with sequential transaction and no invalidation', async () => {
             const { queryClient, wrapper } = createWrapper();
 

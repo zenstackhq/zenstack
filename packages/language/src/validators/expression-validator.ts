@@ -2,22 +2,27 @@ import { AstUtils, type AstNode, type ValidationAcceptor } from 'langium';
 import {
     BinaryExpr,
     Expression,
+    isArgument,
     isArrayExpr,
+    isInvocationExpr,
     isCollectionPredicateBinding,
     isDataFieldAttribute,
     isDataModel,
     isDataModelAttribute,
     isEnum,
+    isFunctionDecl,
     isLiteralExpr,
     isMemberAccessExpr,
     isNullExpr,
     isReferenceExpr,
     isThisExpr,
+    isTypeDef,
     MemberAccessExpr,
     ReferenceExpr,
     UnaryExpr,
     type ExpressionType,
 } from '../generated/ast';
+import type { LibraryDocuments } from '../library-documents';
 
 import {
     findUpAst,
@@ -34,6 +39,8 @@ import type { AstValidator } from './common';
  * Validates expressions.
  */
 export default class ExpressionValidator implements AstValidator<Expression> {
+    constructor(private readonly libraryDocuments: LibraryDocuments) {}
+
     validate(expr: Expression, accept: ValidationAcceptor): void {
         // deal with a few cases where reference resolution fail silently
         if (!expr.$resolvedType) {
@@ -83,7 +90,11 @@ export default class ExpressionValidator implements AstValidator<Expression> {
     private validateReferenceExpr(expr: ReferenceExpr, accept: ValidationAcceptor) {
         // reference to collection predicate's binding can't be used standalone like:
         //   `items?[e, e]`, `items?[e, e != null]`, etc.
-        if (isCollectionPredicateBinding(expr.target.ref) && !isMemberAccessExpr(expr.$container)) {
+        if (
+            isCollectionPredicateBinding(expr.target.ref) &&
+            !isMemberAccessExpr(expr.$container) &&
+            !this.isPassedToRowParam(expr)
+        ) {
             accept('error', 'Collection predicate binding cannot be used without a member access', {
                 node: expr,
             });
@@ -287,11 +298,43 @@ export default class ExpressionValidator implements AstValidator<Expression> {
         return findUpAst(node, (n) => isDataModelAttribute(n) && n.decl.$refText === '@@validate');
     }
 
+    // Whether the expression is passed to a parameter that takes a row whole, such as a collection
+    // predicate's item:
+    // - a model parameter, which a function implemented in TypeScript receives as a handle for reading
+    //   the row's fields;
+    // - a custom type parameter of a function implemented in ZModel, which reads the row's fields
+    //   where it's expanded;
+    // - an "Any" parameter of a function of the user's schema, which gets the value as the argument's
+    //   type says when implemented in TypeScript, and uses it whole when implemented in ZModel.
+    //   Functions of ZenStack and plugins are excluded: they compile their arguments as plain SQL
+    //   expressions, which a bare binding isn't, so `items?[i, has(i.tags, i)]` would fail every
+    //   query with an internal error instead of being rejected here.
+    private isPassedToRowParam(expr: Expression) {
+        const arg = expr.$container;
+        if (!isArgument(arg) || !isInvocationExpr(arg.$container)) {
+            return false;
+        }
+        const func = arg.$container.function.ref;
+        const param = func?.params[arg.$container.args.indexOf(arg)];
+        if (!func || !param) {
+            return false;
+        }
+        const paramType = param.type.reference?.ref;
+        return (
+            isDataModel(paramType) ||
+            (!!func.body && isTypeDef(paramType)) ||
+            (param.type.type === 'Any' && !this.libraryDocuments.isLibraryDocument(AstUtils.getDocument(func).uri))
+        );
+    }
+
     private isInPolicyOrValidationAttribute(node: AstNode) {
         const attrs = ['@allow', '@@allow', '@deny', '@@deny', '@@validate'];
         return findUpAst(
             node,
-            (n) => (isDataModelAttribute(n) || isDataFieldAttribute(n)) && attrs.includes(n.decl.$refText),
+            (n) =>
+                ((isDataModelAttribute(n) || isDataFieldAttribute(n)) && attrs.includes(n.decl.$refText)) ||
+                // a function body is evaluated as part of the access policy that calls it
+                isFunctionDecl(n),
         );
     }
 

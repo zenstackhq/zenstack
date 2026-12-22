@@ -12,6 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Model } from './ast';
 import { ZModelGeneratedModule, ZModelGeneratedSharedModule, ZModelLanguageMetaData } from './generated/module';
+import { LibraryDocuments } from './library-documents';
 import { getPluginDocuments } from './utils';
 import { registerValidationChecks, ZModelValidator } from './validator';
 import { ZModelCommentProvider } from './zmodel-comment-provider';
@@ -39,7 +40,7 @@ export type ZModelAddedServices = {
  * Union of Langium default services and your custom services - use this as constructor parameter
  * of custom service classes.
  */
-export type ZModelServices = LangiumServices & ZModelAddedServices;
+export type ZModelServices = LangiumServices & ZModelAddedServices & { shared: ZModelSharedServices };
 
 /**
  * Dependency injection module that overrides Langium default services and contributes the
@@ -67,12 +68,25 @@ export const ZModelLanguageModule: Module<ZModelServices, PartialLangiumServices
     },
 };
 
-export type ZModelSharedServices = LangiumSharedServices;
+/**
+ * Declaration of custom shared services.
+ */
+export type ZModelAddedSharedServices = {
+    workspace: {
+        LibraryDocuments: LibraryDocuments;
+    };
+};
 
-export const ZModelSharedModule: Module<ZModelSharedServices, DeepPartial<ZModelSharedServices>> = {
+export type ZModelSharedServices = LangiumSharedServices & ZModelAddedSharedServices;
+
+export const ZModelSharedModule: Module<
+    ZModelSharedServices,
+    DeepPartial<LangiumSharedServices> & ZModelAddedSharedServices
+> = {
     workspace: {
         DocumentBuilder: (services) => new ZModelDocumentBuilder(services),
         WorkspaceManager: (services) => new ZModelWorkspaceManager(services),
+        LibraryDocuments: () => new LibraryDocuments(),
     },
 };
 
@@ -95,7 +109,7 @@ export function createZModelLanguageServices(
     context: DefaultSharedModuleContext,
     logToConsole = false,
 ): {
-    shared: LangiumSharedServices;
+    shared: ZModelSharedServices;
     ZModelLanguage: ZModelServices;
 } {
     const shared = inject(createDefaultSharedModule(context), ZModelGeneratedSharedModule, ZModelSharedModule);
@@ -129,6 +143,7 @@ export function createZModelLanguageServices(
             // ensure plugin docs are loaded
             for (const plugin of pluginSchemas) {
                 const pluginDocUri = URI.file(path.resolve(plugin));
+                shared.workspace.LibraryDocuments.mark(pluginDocUri);
                 let pluginDoc = shared.workspace.LangiumDocuments.getDocument(pluginDocUri);
                 if (!pluginDoc) {
                     pluginDoc = await shared.workspace.LangiumDocuments.getOrCreateDocument(pluginDocUri);
