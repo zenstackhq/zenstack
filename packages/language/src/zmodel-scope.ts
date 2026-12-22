@@ -171,14 +171,11 @@ export class ZModelScopeProvider extends DefaultScopeProvider {
                     )
                     .when(isCollectionPredicateBinding, (r) =>
                         // build a scope from the collection predicate's collection, whose items are
-                        // custom type values read from `auth()` if the collection is read from it
-                        // directly, or through a custom type parameter
+                        // custom type values if it's read from `auth()` or a custom type parameter
                         this.createScopeForCollectionPredicateCollection(
                             r.$container.left,
                             globalScope,
-                            allowTypeDefScope ||
-                                isAuthOrAuthMemberAccess(r.$container.left) ||
-                                this.isRootedAtTypeDefParam(r.$container.left),
+                            allowTypeDefScope || this.readsTypeDefValue(r.$container.left),
                         ),
                     )
                     .when(isFunctionParam, (r) =>
@@ -198,7 +195,7 @@ export class ZModelScopeProvider extends DefaultScopeProvider {
                         ref.type.reference?.ref,
                         globalScope,
                         // a custom type parameter holds a value read from `auth()`, like its members
-                        allowTypeDefScope || this.isRootedAtTypeDefParam(operand),
+                        allowTypeDefScope || this.readsTypeDefValue(operand),
                     );
                 }
                 return EMPTY_SCOPE;
@@ -239,19 +236,18 @@ export class ZModelScopeProvider extends DefaultScopeProvider {
         const collection = collectionPredicate.left;
 
         // TODO: full support of typedef member access
-        // typedef's fields are only added to the scope if the access starts with `auth().`
-        const allowTypeDefScope = isAuthOrAuthMemberAccess(collection);
+        // typedef's fields are only added to the scope for values read from `auth()` (see `readsTypeDefValue`)
+        const allowTypeDefScope = this.readsTypeDefValue(collection);
 
         const funcDecl = AstUtils.getContainerOfType(collectionPredicate, isFunctionDecl);
         if (funcDecl) {
             // Inside a function's body, names are looked up in: bindings -> the function's parameters ->
             // the collection's fields -> global scope. The parameters are names the body declares, so
             // they take precedence over the fields of the items, which are reachable through a binding.
-            // members of a parameter's custom type are in scope, like with member access on it
             const collectionScope = this.createScopeForCollectionPredicateCollection(
                 collection,
                 globalScope,
-                allowTypeDefScope || this.isRootedAtTypeDefParam(collection),
+                allowTypeDefScope,
             );
             const paramsScope = this.createScopeForNodes(funcDecl.params, collectionScope);
             return bindingStack.reduce((scope, binding) => this.createScopeForNodes([binding], scope), paramsScope);
@@ -272,17 +268,27 @@ export class ZModelScopeProvider extends DefaultScopeProvider {
         return collectionScope;
     }
 
-    // Whether the expression reads a custom type parameter of a function, which holds a value read from
-    // `auth()` (checked where the function is called). A custom type field of a model parameter is a
-    // JSON column instead, which policies don't read.
-    private isRootedAtTypeDefParam(expr: Expression) {
+    // Whether the expression reads a custom type value whose members are in scope: one read from `auth()`,
+    // or from a custom type parameter of a function (which holds a value read from `auth()`, checked where
+    // the function is called), directly, through members, or as an item of a collection predicate over a
+    // collection read from one. A custom type field of a model is a JSON column instead, which policies
+    // don't read.
+    private readsTypeDefValue(expr: Expression): boolean {
         let curr: Expression = expr;
         while (isMemberAccessExpr(curr)) {
             curr = curr.operand;
         }
-        return (
-            isReferenceExpr(curr) && isFunctionParam(curr.target.ref) && isTypeDef(curr.target.ref.type.reference?.ref)
-        );
+        if (isAuthInvocation(curr)) {
+            return true;
+        }
+        if (!isReferenceExpr(curr)) {
+            return false;
+        }
+        const ref = curr.target.ref;
+        if (isCollectionPredicateBinding(ref)) {
+            return this.readsTypeDefValue(ref.$container.left);
+        }
+        return isFunctionParam(ref) && isTypeDef(ref.type.reference?.ref);
     }
 
     private createScopeForCollectionPredicateCollection(

@@ -297,7 +297,7 @@ ${ast.fields.map((x) => this.indent + this.generate(x)).join('\n')}${
         const { left: isLeftParenthesis, right: isRightParenthesis } = this.isParenthesesNeededForBinaryExpr(ast);
 
         const collectionPredicate = isCollectionPredicate
-            ? `[${ast.binding ? `${ast.binding}, ${rightExpr}` : rightExpr}]`
+            ? `[${ast.binding ? `${ast.binding.name}, ${rightExpr}` : rightExpr}]`
             : rightExpr;
 
         return `${isLeftParenthesis ? '(' : ''}${this.generate(ast.left)}${

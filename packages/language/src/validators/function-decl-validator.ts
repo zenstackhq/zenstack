@@ -110,7 +110,8 @@ export default class FunctionDeclValidator implements AstValidator<FunctionDecl>
         if (bodyType.array) {
             assignable = false;
         } else if (returnType.type === 'Any') {
-            assignable = true;
+            // any single scalar or enum value, but not a row or an object
+            assignable = isEnum(bodyType.decl) || (typeof bodyType.decl === 'string' && bodyType.decl !== 'Object');
         } else if (isEnum(returnRef)) {
             assignable = bodyType.decl === returnRef;
         } else {

@@ -445,6 +445,69 @@ describe('Function body tests', () => {
         );
     });
 
+    it('reads custom type members of items of collections read from custom type values', async () => {
+        await loadSchema(
+            withDocument(
+                `
+                type Item {
+                    home     Address
+                    children Address[]
+                }
+
+                type Profile {
+                    items Item[]
+                }
+
+                function anyHomeIn(p: Profile, c: String): Boolean {
+                    p.items?[a, a.home.city == c] && p.items?[a, a.children?[b, b.city == c]]
+                }
+                `,
+                `@@allow('read', anyHomeIn(auth().profile, 'x'))
+                @@allow('read', auth().profile.items?[a, a.home.city == 'x' && a.children?[b, b.city == 'x']])
+                @@allow('read', auth().profile.items?[a, a.children?[city == 'x']])`,
+            ).replace('    @@auth', '    profile Profile @json\n    @@auth'),
+        );
+    });
+
+    it('returns only scalar or enum values from functions returning `Any`', async () => {
+        await loadSchema(
+            withDocument(
+                `
+                function roleOf(u: User): Any {
+                    u.role
+                }
+
+                function titleOf(d: Document): Any {
+                    d.title
+                }
+                `,
+                `@@allow('read', roleOf(auth()) == ADMIN && titleOf(this) == 'x')`,
+            ),
+        );
+        await loadSchemaWithError(
+            withDocument(
+                `
+                function identity(u: User): Any {
+                    u
+                }
+                `,
+                `@@allow('read', identity(auth()) != null)`,
+            ),
+            'the function body is not assignable to the declared return type',
+        );
+        await loadSchemaWithError(
+            withDocument(
+                `
+                function obj(): Any {
+                    { key: 1 }
+                }
+                `,
+                `@@allow('read', obj() != null)`,
+            ),
+            'the function body is not assignable to the declared return type',
+        );
+    });
+
     it('rejects functions with bodies in attributes without an expression context', async () => {
         await loadSchemaWithError(
             withDocument(
@@ -584,6 +647,23 @@ describe('Function body tests', () => {
         const func = model.declarations.find((d) => isFunctionDecl(d) && d.name === 'isAdmin')!;
         expect(new ZModelCodeGenerator().generate(func)).toBe(
             `function isAdmin(user: User, max: Int?): Boolean {\n    user.role == ADMIN\n}`,
+        );
+    });
+
+    it('generates ZModel code with collection predicate bindings in the body', async () => {
+        const model = await loadSchema(
+            withDocument(
+                `
+                function anyAbove(ms: Membership[], min: Int): Boolean {
+                    ms?[m, m.level > min]
+                }
+                `,
+                `@@allow('read', anyAbove(members, 1))`,
+            ),
+        );
+        const func = model.declarations.find((d) => isFunctionDecl(d) && d.name === 'anyAbove')!;
+        expect(new ZModelCodeGenerator().generate(func)).toBe(
+            `function anyAbove(ms: Membership[], min: Int): Boolean {\n    ms?[m, m.level > min]\n}`,
         );
     });
 });

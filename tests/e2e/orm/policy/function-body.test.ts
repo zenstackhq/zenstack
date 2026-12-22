@@ -2131,3 +2131,157 @@ describe('arguments of functions implemented in ZModel read in other ways', () =
         await expect(db.post.findMany()).resolves.toEqual([expect.objectContaining({ id: 1 })]);
     });
 });
+
+describe('functions implemented in ZModel compared and given unusual arguments', () => {
+    it('compares logical results as a whole, directly and through a body', async () => {
+        const db = await createPolicyTestClient(
+            `
+            function either(a: Boolean, b: Boolean): Boolean {
+                a || b
+            }
+
+            function both(a: Boolean, b: Boolean): Boolean {
+                a && b
+            }
+
+            function not(a: Boolean): Boolean {
+                !a
+            }
+
+            model Post {
+                id Int     @id
+                f1 Boolean
+                f2 Boolean
+                @@allow('create', true)
+                @@allow('read', (f1 || f2) == false)
+            }
+
+            model Article {
+                id Int     @id
+                f1 Boolean
+                f2 Boolean
+                @@allow('create', true)
+                @@allow('read', either(f1, f2) == false)
+            }
+
+            model Note {
+                id Int     @id
+                f1 Boolean
+                f2 Boolean
+                @@allow('create', true)
+                @@allow('read', both(f1, f2) == true && not(f1) == false && (f1 == f2) == true)
+            }
+            `,
+        );
+        const raw = db.$unuseAll() as any;
+        for (const model of ['post', 'article', 'note']) {
+            await raw[model].createMany({
+                data: [
+                    { id: 1, f1: true, f2: true },
+                    { id: 2, f1: false, f2: false },
+                ],
+            });
+        }
+        await expect(db.post.findMany()).resolves.toEqual([expect.objectContaining({ id: 2 })]);
+        await expect(db.article.findMany()).resolves.toEqual([expect.objectContaining({ id: 2 })]);
+        await expect(db.note.findMany()).resolves.toEqual([expect.objectContaining({ id: 1 })]);
+    });
+
+    it('takes parameters named like properties of objects', async () => {
+        const db = await createPolicyTestClient(
+            `
+            function same(__proto__: Int, constructor: Int): Boolean {
+                __proto__ == constructor
+            }
+
+            model Post {
+                id     Int @id
+                rating Int
+                @@allow('create', true)
+                @@allow('read', same(rating, 3))
+            }
+            `,
+        );
+        await db.$unuseAll().post.createMany({
+            data: [
+                { id: 1, rating: 3 },
+                { id: 2, rating: 4 },
+            ],
+        });
+        await expect(db.post.findMany()).resolves.toEqual([expect.objectContaining({ id: 1 })]);
+    });
+
+    it('treats an omitted list as having no items in a predicate over `auth()` values', async () => {
+        const db = await createPolicyTestClient(
+            `
+            type Membership {
+                orgId Int
+            }
+
+            type Auth {
+                id          Int
+                memberships Membership[]
+                @@auth
+            }
+
+            function noneExcluded(ms: Membership[], excluded: Membership[]?): Boolean {
+                ms?[excluded^[e, e.orgId == 1]]
+            }
+
+            model Post {
+                id Int @id
+                @@allow('create', true)
+                @@allow('read', noneExcluded(auth().memberships))
+            }
+            `,
+        );
+        await db.$unuseAll().post.create({ data: { id: 1 } });
+        await expect(db.$setAuth({ id: 1, memberships: [{ orgId: 1 }] }).post.findMany()).resolves.toHaveLength(1);
+    });
+
+    it('iterates custom type lists of items of predicates over `auth()` values, directly and through a body', async () => {
+        const db = await createPolicyTestClient(
+            `
+            type Role {
+                name String
+            }
+
+            type Membership {
+                orgId Int
+                roles Role[]
+            }
+
+            type Auth {
+                id          Int
+                memberships Membership[]
+                @@auth
+            }
+
+            function anyRoleNamed(rs: Role[], n: String): Boolean {
+                rs?[r, r.name == n]
+            }
+
+            model Post {
+                id Int @id
+                @@allow('create', true)
+                @@allow('read', auth().memberships?[m, m.roles?[r, r.name == 'admin']])
+            }
+
+            model Article {
+                id Int @id
+                @@allow('create', true)
+                @@allow('read', auth().memberships?[m, anyRoleNamed(m.roles, 'admin')])
+            }
+            `,
+        );
+        const raw = db.$unuseAll();
+        await raw.post.create({ data: { id: 1 } });
+        await raw.article.create({ data: { id: 1 } });
+        const read = async (name: string) => {
+            const client = db.$setAuth({ id: 1, memberships: [{ orgId: 1, roles: [{ name }] }] });
+            return [(await client.post.findMany()).length, (await client.article.findMany()).length];
+        };
+        await expect(read('admin')).resolves.toEqual([1, 1]);
+        await expect(read('editor')).resolves.toEqual([0, 0]);
+    });
+});

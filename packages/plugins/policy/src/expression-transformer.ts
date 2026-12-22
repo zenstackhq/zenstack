@@ -32,6 +32,7 @@ import {
 } from '@zenstackhq/orm/schema';
 import {
     AliasNode,
+    AndNode,
     BinaryOperationNode,
     ColumnNode,
     createQueryId,
@@ -45,6 +46,7 @@ import {
     IdentifierNode,
     NOOP_QUERY_EXECUTOR,
     OperatorNode,
+    OrNode,
     ParensNode,
     ReferenceNode,
     SelectionNode,
@@ -433,14 +435,23 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
             const sqlOp = op === '==' ? '=' : op;
             return this.dialect
                 .buildComparison(
-                    new ExpressionWrapper(leftNode),
+                    new ExpressionWrapper(this.parenthesizeOperand(leftNode)),
                     leftFieldDef,
                     sqlOp,
-                    new ExpressionWrapper(rightNode),
+                    new ExpressionWrapper(this.parenthesizeOperand(rightNode)),
                     rightFieldDef,
                 )
                 .toOperationNode();
         }
+    }
+
+    // Wraps a compound operand of a comparison in parentheses, e.g. `(a or b) = false`: Kysely emits
+    // `a or b = false`, which SQL reads as `a or (b = false)`. A function's body is such an operand
+    // when it's compared, as is a parenthesized expression written in place.
+    private parenthesizeOperand(node: OperationNode) {
+        return AndNode.is(node) || OrNode.is(node) || UnaryOperationNode.is(node) || BinaryOperationNode.is(node)
+            ? ParensNode.create(node)
+            : node;
     }
 
     private transformNullCheck(expr: OperationNode, operator: BinaryOperator) {
@@ -680,7 +691,7 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
                     auth: this.auth,
                     thisValue: context.contextValue,
                     bindingScope: this.getEvaluationBindingScope(context.bindingScope),
-                    params: { ...params, $receiver: receiver },
+                    params: Object.assign(Object.create(null), params, { $receiver: receiver }),
                     operation: context.operation,
                     thisType: context.thisType,
                 },
@@ -736,10 +747,12 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
     // evaluates the parameters whose arguments are values that don't depend on where the function is
     // called: literals, `auth()` and what's read from it, and lists of them
     private evaluateValueParams(context: ExpressionTransformerContext) {
-        const result: Record<string, unknown> = {};
+        const result: Record<string, unknown> = Object.create(null);
         for (const name of Object.keys(context.params ?? {})) {
             const { expr } = this.followParam(ExpressionUtils.param(name), context);
-            if (this.isContextFreeValue(expr)) {
+            // An omitted optional argument isn't evaluated: compiled as SQL, a collection of it has no
+            // items, unlike a missing value of `auth()` (`ExpressionEvaluator` can't tell them apart).
+            if (!ExpressionUtils.isNull(expr) && this.isContextFreeValue(expr)) {
                 result[name] = new ExpressionEvaluator().evaluate(expr, {
                     auth: this.auth,
                     operation: context.operation,
@@ -949,7 +962,8 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
         // drop the collection predicate settings of the enclosing expression
         // eslint-disable-next-line @typescript-eslint/no-unused-vars
         const { memberFilter, memberSelect, memberExists, memberAlias, ...callContext } = context;
-        const params: Record<string, ParamBinding> = {};
+        // without a prototype, so that any name is an own property (e.g. `__proto__`)
+        const params: Record<string, ParamBinding> = Object.create(null);
         funcDef.params.forEach((param, i) => {
             // an omitted optional argument is null
             params[param.name] = { arg: expr.args?.[i] ?? ExpressionUtils._null(), context: callContext };
