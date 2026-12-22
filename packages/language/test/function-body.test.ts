@@ -459,12 +459,13 @@ describe('Function body tests', () => {
                 }
 
                 function anyHomeIn(p: Profile, c: String): Boolean {
-                    p.items?[a, a.home.city == c] && p.items?[a, a.children?[b, b.city == c]]
+                    p.items?[a, a.home.city == c] && p.items?[a, a.children?[b, b.city == c]] && p.items?[children?[city == c]] && p.items?[home.city == c]
                 }
                 `,
                 `@@allow('read', anyHomeIn(auth().profile, 'x'))
                 @@allow('read', auth().profile.items?[a, a.home.city == 'x' && a.children?[b, b.city == 'x']])
-                @@allow('read', auth().profile.items?[a, a.children?[city == 'x']])`,
+                @@allow('read', auth().profile.items?[a, a.children?[city == 'x']])
+                @@allow('read', auth().profile.items?[children?[city == 'x'] && home.city == 'x'])`,
             ).replace('    @@auth', '    profile Profile @json\n    @@auth'),
         );
     });

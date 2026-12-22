@@ -44,7 +44,6 @@ import {
     getAuthDecl,
     getRecursiveBases,
     isAuthInvocation,
-    isAuthOrAuthMemberAccess,
     isBeforeInvocation,
     isCollectionPredicate,
     resolveImportUri,
@@ -155,10 +154,10 @@ export class ZModelScopeProvider extends DefaultScopeProvider {
         const globalScope = this.getGlobalScope(referenceType, context);
         const node = context.container as MemberAccessExpr;
 
-        // typedef's fields are only added to the scope if the access starts with `auth().`
-        // or the member access resides inside a typedef
+        // typedef's fields are only added to the scope for values read from `auth()` (see `readsTypeDefValue`)
+        // or if the member access resides inside a typedef
         const allowTypeDefScope =
-            isAuthOrAuthMemberAccess(node.operand) || !!AstUtils.getContainerOfType(node, isTypeDef);
+            this.readsTypeDefValue(node.operand) || !!AstUtils.getContainerOfType(node, isTypeDef);
 
         return match(node.operand)
             .when(isReferenceExpr, (operand) => {
@@ -175,7 +174,7 @@ export class ZModelScopeProvider extends DefaultScopeProvider {
                         this.createScopeForCollectionPredicateCollection(
                             r.$container.left,
                             globalScope,
-                            allowTypeDefScope || this.readsTypeDefValue(r.$container.left),
+                            allowTypeDefScope,
                         ),
                     )
                     .when(isFunctionParam, (r) =>
@@ -191,12 +190,7 @@ export class ZModelScopeProvider extends DefaultScopeProvider {
                 // operand is a member access, it must be resolved to a non-array model/typedef type
                 const ref = operand.member.ref;
                 if (isDataField(ref) && !ref.type.array) {
-                    return this.createScopeForContainer(
-                        ref.type.reference?.ref,
-                        globalScope,
-                        // a custom type parameter holds a value read from `auth()`, like its members
-                        allowTypeDefScope || this.readsTypeDefValue(operand),
-                    );
+                    return this.createScopeForContainer(ref.type.reference?.ref, globalScope, allowTypeDefScope);
                 }
                 return EMPTY_SCOPE;
             })
@@ -271,7 +265,7 @@ export class ZModelScopeProvider extends DefaultScopeProvider {
     // Whether the expression reads a custom type value whose members are in scope: one read from `auth()`,
     // or from a custom type parameter of a function (which holds a value read from `auth()`, checked where
     // the function is called), directly, through members, or as an item of a collection predicate over a
-    // collection read from one. A custom type field of a model is a JSON column instead, which policies
+    // collection read from one (through its binding, or a field of it read without one). A custom type field of a model is a JSON column instead, which policies
     // don't read.
     private readsTypeDefValue(expr: Expression): boolean {
         let curr: Expression = expr;
@@ -288,7 +282,23 @@ export class ZModelScopeProvider extends DefaultScopeProvider {
         if (isCollectionPredicateBinding(ref)) {
             return this.readsTypeDefValue(ref.$container.left);
         }
+        if (isDataField(ref)) {
+            // a field read without a binding in a collection predicate is a field of its items
+            const predicate = this.getEnclosingCollectionPredicate(curr);
+            return !!predicate && this.readsTypeDefValue(predicate.left);
+        }
         return isFunctionParam(ref) && isTypeDef(ref.type.reference?.ref);
+    }
+
+    // gets the innermost collection predicate whose predicate (right side) contains the node
+    private getEnclosingCollectionPredicate(node: AstNode) {
+        let child = node;
+        for (let parent = node.$container; parent; child = parent, parent = parent.$container) {
+            if (isCollectionPredicate(parent) && parent.right === child) {
+                return parent;
+            }
+        }
+        return undefined;
     }
 
     private createScopeForCollectionPredicateCollection(

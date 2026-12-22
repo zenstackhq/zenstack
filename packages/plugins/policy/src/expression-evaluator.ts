@@ -1,4 +1,4 @@
-import { invariant } from '@zenstackhq/common-helpers';
+import { invariant, lowerCaseFirst, upperCaseFirst } from '@zenstackhq/common-helpers';
 import type { CRUD_EXT } from '@zenstackhq/orm';
 import {
     ExpressionUtils,
@@ -58,13 +58,29 @@ export class ExpressionEvaluator {
         return result ?? null;
     }
 
+    // applies the casing argument of `currentModel()` or `currentOperation()`, like their implementations
+    private applyCasing(value: string, expr: CallExpression, context: ExpressionEvaluatorContext) {
+        const casing = expr.args?.[0] ? this.evaluate(expr.args[0], context) : undefined;
+        return match(casing)
+            .with(undefined, 'original', () => value)
+            .with('upper', () => value.toUpperCase())
+            .with('lower', () => value.toLowerCase())
+            .with('capitalize', () => upperCaseFirst(value))
+            .with('uncapitalize', () => lowerCaseFirst(value))
+            .otherwise(() => {
+                throw new Error(
+                    `Invalid casing value: ${casing}. Must be "original", "upper", "lower", "capitalize", or "uncapitalize".`,
+                );
+            });
+    }
+
     private evaluateCall(expr: CallExpression, context: ExpressionEvaluatorContext): any {
         if (expr.function === 'auth') {
             return context.auth;
         } else if (expr.function === 'currentModel') {
-            return context.thisType;
+            return this.applyCasing(context.thisType, expr, context);
         } else if (expr.function === 'currentOperation') {
-            return context.operation;
+            return this.applyCasing(context.operation, expr, context);
         } else if (context.functions && Object.hasOwn(context.functions, expr.function)) {
             // a function implemented in ZModel: its body is evaluated with the values of the arguments, like
             // the expression it is when written in place of the call

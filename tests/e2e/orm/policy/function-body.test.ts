@@ -1114,8 +1114,11 @@ describe('functions implemented in ZModel', () => {
         expect(forwarded).toBe('Doc');
         // owned by the user
         await expect(authDb.doc.updateMany({ data: { meta: { level: 2 } } })).resolves.toEqual({ count: 3 });
-        // with an owner, whose documents are rows
-        await expect(authDb.doc.deleteMany()).resolves.toEqual({ count: 3 });
+        // with an owner, whose documents are rows (MySQL can't read the table being deleted from in a
+        // subquery: https://github.com/zenstackhq/zenstack/issues/2989)
+        if (getTestDbProvider() !== 'mysql') {
+            await expect(authDb.doc.deleteMany()).resolves.toEqual({ count: 3 });
+        }
     });
 });
 
@@ -1438,9 +1441,13 @@ describe('functions of ZenStack called in functions implemented in ZModel', () =
         await expect(db.post.findMany()).resolves.toEqual([expect.objectContaining({ id: 1 })]);
     });
 
-    it("reads a field passed through a body in a self-relation's predicate from the caller's row", async () => {
-        const db = await createPolicyTestClient(
-            `
+    // On MySQL, the tables Prisma creates have a collation other than the connection's, which `startsWith()`
+    // can't mix (also when written in place).
+    it.skipIf(getTestDbProvider() === 'mysql')(
+        "reads a field passed through a body in a self-relation's predicate from the caller's row",
+        async () => {
+            const db = await createPolicyTestClient(
+                `
             function prefixedWithFriendY(t: String, fs: User[]): Boolean {
                 fs?[f, startsWith(t, 'x') && endsWith(f.name, 'y')]
             }
@@ -1454,14 +1461,15 @@ describe('functions of ZenStack called in functions implemented in ZModel', () =
                 @@allow('read', prefixedWithFriendY(name, friends))
             }
             `,
-            { usePrismaPush: true },
-        );
-        const raw = db.$unuseAll();
-        await raw.user.create({ data: { id: 1, name: 'x1', friends: { create: { id: 3, name: 'zy' } } } });
-        // the friend's name starts with "x", which an unqualified column would read
-        await raw.user.create({ data: { id: 2, name: 'a', friends: { create: { id: 4, name: 'xy' } } } });
-        await expect(db.user.findMany()).resolves.toEqual([expect.objectContaining({ id: 1 })]);
-    });
+                { usePrismaPush: true },
+            );
+            const raw = db.$unuseAll();
+            await raw.user.create({ data: { id: 1, name: 'x1', friends: { create: { id: 3, name: 'zy' } } } });
+            // the friend's name starts with "x", which an unqualified column would read
+            await raw.user.create({ data: { id: 2, name: 'a', friends: { create: { id: 4, name: 'xy' } } } });
+            await expect(db.user.findMany()).resolves.toEqual([expect.objectContaining({ id: 1 })]);
+        },
+    );
 
     it('reads fields passed through nested bodies from the caller, mixed with fields of the items', async () => {
         const db = await createPolicyTestClient(
@@ -2171,10 +2179,22 @@ describe('functions implemented in ZModel compared and given unusual arguments',
                 @@allow('create', true)
                 @@allow('read', both(f1, f2) == true && not(f1) == false && (f1 == f2) == true)
             }
+
+            function anyEither(a: Boolean, b: Boolean): Any {
+                a || b
+            }
+
+            model Memo {
+                id Int     @id
+                f1 Boolean
+                f2 Boolean
+                @@allow('create', true)
+                @@allow('read', either(f1, f2) in [false] && anyEither(f1, f2) != null)
+            }
             `,
         );
         const raw = db.$unuseAll() as any;
-        for (const model of ['post', 'article', 'note']) {
+        for (const model of ['post', 'article', 'note', 'memo']) {
             await raw[model].createMany({
                 data: [
                     { id: 1, f1: true, f2: true },
@@ -2185,6 +2205,7 @@ describe('functions implemented in ZModel compared and given unusual arguments',
         await expect(db.post.findMany()).resolves.toEqual([expect.objectContaining({ id: 2 })]);
         await expect(db.article.findMany()).resolves.toEqual([expect.objectContaining({ id: 2 })]);
         await expect(db.note.findMany()).resolves.toEqual([expect.objectContaining({ id: 1 })]);
+        await expect(db.memo.findMany()).resolves.toEqual([expect.objectContaining({ id: 2 })]);
     });
 
     it('takes parameters named like properties of objects', async () => {
@@ -2288,6 +2309,25 @@ describe('functions implemented in ZModel compared and given unusual arguments',
 
 describe('functions implemented in ZModel called in predicates over `auth()` values', () => {
     it('evaluates them like the expressions written in place of the calls', async () => {
+        // pairs of rules written in place and through functions; `$model` is the name of the rule's model
+        const rules: [string, string][] = [
+            ['m.a || m.b', 'either(m.a, m.b)'],
+            ['!m.a', 'not(m.a)'],
+            ['!(m.level > 1)', 'notAbove(m.level, 1)'],
+            ["m.tags^[t, t.name == 'x']", "noTagNamed(m.tags, 'x')"],
+            ["currentModel('lower') == '$model' && currentOperation('upper') == 'READ'", "isModel('$model')"],
+            // reading `this` compiles the predicate to SQL for each item
+            ["currentModel('lower') == '$model' && this.id > 0", "isModel('$model') && this.id > 0"],
+        ];
+        const model = (kind: string, i: number, rule: string) => {
+            const name = `${kind}${i}`;
+            return `
+            model ${name} {
+                id Int @id
+                @@allow('create', true)
+                @@allow('read', auth().memberships?[m, ${rule.replaceAll('$model', name.toLowerCase())}])
+            }`;
+        };
         const db = await createPolicyTestClient(
             `
             type Tag {
@@ -2295,10 +2335,10 @@ describe('functions implemented in ZModel called in predicates over `auth()` val
             }
 
             type Membership {
-                a       Boolean?
-                b       Boolean?
-                level   Int?
-                tags    Tag[]
+                a     Boolean?
+                b     Boolean?
+                level Int?
+                tags  Tag[]
             }
 
             type Auth {
@@ -2327,49 +2367,41 @@ describe('functions implemented in ZModel called in predicates over `auth()` val
                 ts^[t, t.name == n]
             }
 
-            function isPost(): Boolean {
-                currentModel() == 'Post'
+            function isModel(n: String): Boolean {
+                currentModel('lower') == n && currentOperation('upper') == 'READ'
             }
-
-            model Post {
-                id Int @id
-                @@allow('create', true)
-                @@allow('read', auth().memberships?[m, m.a || m.b])
-                @@allow('read', auth().memberships?[m, !m.a] && auth().memberships?[m, !(m.level > 1)])
-                @@allow('read', auth().memberships?[m, m.tags^[t, t.name == 'x'] && currentModel() == 'Post'])
-            }
-
-            model Article {
-                id Int @id
-                @@allow('create', true)
-                @@allow('read', auth().memberships?[m, either(m.a, m.b)])
-                @@allow('read', auth().memberships?[m, not(m.a)] && auth().memberships?[m, notAbove(m.level, 1)])
-                @@allow('read', auth().memberships?[m, noTagNamed(m.tags, 'x') && isPost()])
-            }
+            ${rules.map(([inline, body], i) => model('Inline', i, inline) + model('Body', i, body)).join('\n')}
             `,
         );
-        await db.$unuseAll().post.create({ data: { id: 1 } });
-        await db.$unuseAll().article.create({ data: { id: 1 } });
-        const read = async (memberships: any[]) => {
-            const client = db.$setAuth({ id: 1, memberships });
-            return [(await client.post.findMany()).length, (await client.article.findMany()).length];
-        };
+        const raw = db.$unuseAll() as any;
+        for (let i = 0; i < rules.length; i++) {
+            await raw[`inline${i}`].create({ data: { id: 1 } });
+            await raw[`body${i}`].create({ data: { id: 1 } });
+        }
 
-        // the inline rules are evaluated in JavaScript, where a missing value makes `||`, `!` and `>` null
-        for (const memberships of [
+        const inputs = [
             [{ a: true }],
-            [{ b: true }],
+            [{ a: true, b: true }],
             [{ a: false }],
             [{ level: 1 }],
-            [{ a: false, level: 1 }],
-            [{ a: false, level: 2 }],
+            [{ level: 2 }],
             [{ tags: [{ name: 'x' }] }],
+            [{ tags: [{ name: 'y' }] }],
             [{ tags: [{}] }],
             [{}],
             [],
-        ]) {
-            const [inline, body] = await read(memberships);
-            expect(body, JSON.stringify(memberships)).toBe(inline);
+        ];
+        for (let i = 0; i < rules.length; i++) {
+            const results = new Set<boolean>();
+            for (const memberships of inputs) {
+                const client = db.$setAuth({ id: 1, memberships }) as any;
+                const inline = (await client[`inline${i}`].findMany()).length > 0;
+                const body = (await client[`body${i}`].findMany()).length > 0;
+                expect(body, `${rules[i]![1]} with ${JSON.stringify(memberships)}`).toBe(inline);
+                results.add(inline);
+            }
+            // each rule both allows and denies, so that the comparison tells something
+            expect([...results].sort(), rules[i]![0]).toEqual([false, true]);
         }
     });
 });

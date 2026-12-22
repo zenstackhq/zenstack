@@ -360,7 +360,8 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
         // common shapes back into comparisons of database values so that they stay index-friendly.
         const normalizedLeft = this.normalizeBinaryOperand(left, leftContext);
         const normalizedRight = this.normalizeBinaryOperand(right, rightContext);
-        const leftNode = this.transform(normalizedLeft, leftContext);
+        // compound operands are parenthesized, for every kind of comparison below
+        const leftNode = this.parenthesizeOperand(this.transform(normalizedLeft, leftContext));
 
         if (op === 'in') {
             if (this.isNullNode(leftNode) || ExpressionUtils.isNull(right)) {
@@ -383,7 +384,7 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
                     );
                 }
 
-                const rightNode = this.transform(normalizedRight, rightContext);
+                const rightNode = this.parenthesizeOperand(this.transform(normalizedRight, rightContext));
                 if (this.isNullNode(rightNode)) {
                     // A missing list, e.g. a list field missing from `auth()`, or `auth()` itself when
                     // nobody is signed in: whether the value is in it is unknown, so the result is null,
@@ -423,7 +424,7 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
             }
         }
 
-        const rightNode = this.transform(normalizedRight, rightContext);
+        const rightNode = this.parenthesizeOperand(this.transform(normalizedRight, rightContext));
         if (this.isNullNode(rightNode)) {
             return this.transformNullCheck(leftNode, expr.op);
         } else if (this.isNullNode(leftNode)) {
@@ -435,10 +436,10 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
             const sqlOp = op === '==' ? '=' : op;
             return this.dialect
                 .buildComparison(
-                    new ExpressionWrapper(this.parenthesizeOperand(leftNode)),
+                    new ExpressionWrapper(leftNode),
                     leftFieldDef,
                     sqlOp,
-                    new ExpressionWrapper(this.parenthesizeOperand(rightNode)),
+                    new ExpressionWrapper(rightNode),
                     rightFieldDef,
                 )
                 .toOperationNode();
@@ -446,8 +447,9 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
     }
 
     // Wraps a compound operand of a comparison in parentheses, e.g. `(a or b) = false`: Kysely emits
-    // `a or b = false`, which SQL reads as `a or (b = false)`. A function's body is such an operand
-    // when it's compared, as is a parenthesized expression written in place.
+    // `a or b = false`, which SQL reads as `a or (b = false)` (likewise with `in` and `is null`). A
+    // function's body is such an operand when it's compared, as is a parenthesized expression written
+    // in place. Values are left as they are: constant rules are detected from them.
     private parenthesizeOperand(node: OperationNode) {
         return AndNode.is(node) || OrNode.is(node) || UnaryOperationNode.is(node) || BinaryOperationNode.is(node)
             ? ParensNode.create(node)
