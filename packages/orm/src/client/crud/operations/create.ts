@@ -1,11 +1,12 @@
 import type { SchemaDef } from '@zenstackhq/schema';
 import { match } from 'ts-pattern';
-import { createRejectedByPolicyError, RejectedByPolicyReason } from '../../errors';
-import { getIdValues } from '../../query-utils';
+import { enumerate } from '@zenstackhq/common-helpers';
+import { createInvalidInputError, createRejectedByPolicyError, RejectedByPolicyReason } from '../../errors';
+import { getIdValues, getUniqueFields } from '../../query-utils';
 import { BaseOperationHandler } from './base';
 
 export class CreateOperationHandler<Schema extends SchemaDef> extends BaseOperationHandler<Schema> {
-    async handle(operation: 'create' | 'createMany' | 'createManyAndReturn', args: unknown | undefined) {
+    async handle(operation: 'create' | 'createMany' | 'createManyAndReturn' | 'upsertMany', args: unknown | undefined) {
         // normalize args to strip `undefined` fields
         const normalizedArgs = this.normalizeArgs(args);
 
@@ -18,6 +19,9 @@ export class CreateOperationHandler<Schema extends SchemaDef> extends BaseOperat
                 return this.runCreateManyAndReturn(
                     this.inputValidator.validateCreateManyAndReturnArgs(this.model, normalizedArgs),
                 );
+            })
+            .with('upsertMany', () => {
+                return this.runUpsertMany(this.inputValidator.validateUpsertManyArgs(this.model, normalizedArgs));
             })
             .exhaustive();
     }
@@ -96,6 +100,51 @@ export class CreateOperationHandler<Schema extends SchemaDef> extends BaseOperat
                 return createResult;
             }
         });
+    }
+
+    private async runUpsertMany(args: any) {
+        const rows: Record<string, unknown>[] = enumerate(args.data);
+        if (rows.length === 0) {
+            return { count: 0 };
+        }
+
+        // resolve the conflict target's fields from the unique constraint name
+        const constraint = getUniqueFields(this.schema, this.model).find((uf) => uf.name === args.by);
+        if (!constraint) {
+            throw createInvalidInputError(`"${args.by}" is not a unique constraint`, this.model);
+        }
+        const by = 'def' in constraint ? [constraint.name] : Object.keys(constraint.defs);
+
+        let update: string[];
+        if (args.update) {
+            // explicitly selected fields
+            update = Object.entries(args.update)
+                .filter(([, selected]) => selected === true)
+                .map(([field]) => field);
+        } else {
+            // default to all fields given in data, except the conflict target
+            update = [...new Set(rows.flatMap((row) => Object.keys(row)))].filter((field) => !by.includes(field));
+        }
+
+        if (update.length > 0) {
+            // `@updatedAt` fields are refreshed with the inserted rows' timestamps, unless excluded explicitly
+            // or only ignored fields are updated
+            const modelDef = this.requireModel(this.model);
+            for (const [fieldName, fieldDef] of Object.entries(modelDef.fields)) {
+                if (!fieldDef.updatedAt || update.includes(fieldName) || by.includes(fieldName)) {
+                    continue;
+                }
+                if (args.update?.[fieldName] === false) {
+                    continue;
+                }
+                const ignored = typeof fieldDef.updatedAt === 'boolean' ? [] : (fieldDef.updatedAt.ignore ?? []);
+                if (update.some((field) => !ignored.includes(field))) {
+                    update.push(fieldName);
+                }
+            }
+        }
+
+        return this.createMany(this.kysely, this.model, { data: rows, upsert: { by, update } }, false);
     }
 
     private needsNestedCreate(data: any) {

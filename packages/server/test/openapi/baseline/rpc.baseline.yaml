@@ -502,6 +502,55 @@ paths:
                     application/json:
                         schema:
                             $ref: "#/components/schemas/UserUpsertArgs"
+    /user/upsertMany:
+        post:
+            tags:
+                - user
+            summary: Upsert multiple User entities
+            operationId: user_upsertMany
+            responses:
+                "201":
+                    description: Operation succeeded
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                properties:
+                                    data:
+                                        type: object
+                                        properties:
+                                            count:
+                                                type: integer
+                                        required:
+                                            - count
+                                    meta:
+                                        type: object
+                                        properties:
+                                            serialization: {}
+                "400":
+                    description: Error occurred while processing the request
+                    content:
+                        application/json:
+                            schema:
+                                $ref: "#/components/schemas/_rpcErrorResponse"
+                "422":
+                    description: Operation is unprocessable due to validation errors
+                    content:
+                        application/json:
+                            schema:
+                                $ref: "#/components/schemas/_rpcErrorResponse"
+                "500":
+                    description: Internal server error
+                    content:
+                        application/json:
+                            schema:
+                                $ref: "#/components/schemas/_rpcErrorResponse"
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: "#/components/schemas/UserUpsertManyArgs"
     /user/delete:
         delete:
             tags:
@@ -1306,6 +1355,55 @@ paths:
                     application/json:
                         schema:
                             $ref: "#/components/schemas/ProfileUpsertArgs"
+    /profile/upsertMany:
+        post:
+            tags:
+                - profile
+            summary: Upsert multiple Profile entities
+            operationId: profile_upsertMany
+            responses:
+                "201":
+                    description: Operation succeeded
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                properties:
+                                    data:
+                                        type: object
+                                        properties:
+                                            count:
+                                                type: integer
+                                        required:
+                                            - count
+                                    meta:
+                                        type: object
+                                        properties:
+                                            serialization: {}
+                "400":
+                    description: Error occurred while processing the request
+                    content:
+                        application/json:
+                            schema:
+                                $ref: "#/components/schemas/_rpcErrorResponse"
+                "422":
+                    description: Operation is unprocessable due to validation errors
+                    content:
+                        application/json:
+                            schema:
+                                $ref: "#/components/schemas/_rpcErrorResponse"
+                "500":
+                    description: Internal server error
+                    content:
+                        application/json:
+                            schema:
+                                $ref: "#/components/schemas/_rpcErrorResponse"
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: "#/components/schemas/ProfileUpsertManyArgs"
     /profile/delete:
         delete:
             tags:
@@ -2110,6 +2208,55 @@ paths:
                     application/json:
                         schema:
                             $ref: "#/components/schemas/PostUpsertArgs"
+    /post/upsertMany:
+        post:
+            tags:
+                - post
+            summary: Upsert multiple Post entities
+            operationId: post_upsertMany
+            responses:
+                "201":
+                    description: Operation succeeded
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                properties:
+                                    data:
+                                        type: object
+                                        properties:
+                                            count:
+                                                type: integer
+                                        required:
+                                            - count
+                                    meta:
+                                        type: object
+                                        properties:
+                                            serialization: {}
+                "400":
+                    description: Error occurred while processing the request
+                    content:
+                        application/json:
+                            schema:
+                                $ref: "#/components/schemas/_rpcErrorResponse"
+                "422":
+                    description: Operation is unprocessable due to validation errors
+                    content:
+                        application/json:
+                            schema:
+                                $ref: "#/components/schemas/_rpcErrorResponse"
+                "500":
+                    description: Internal server error
+                    content:
+                        application/json:
+                            schema:
+                                $ref: "#/components/schemas/_rpcErrorResponse"
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: "#/components/schemas/PostUpsertManyArgs"
     /post/delete:
         delete:
             tags:
@@ -2914,6 +3061,55 @@ paths:
                     application/json:
                         schema:
                             $ref: "#/components/schemas/CommentUpsertArgs"
+    /comment/upsertMany:
+        post:
+            tags:
+                - comment
+            summary: Upsert multiple Comment entities
+            operationId: comment_upsertMany
+            responses:
+                "201":
+                    description: Operation succeeded
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                properties:
+                                    data:
+                                        type: object
+                                        properties:
+                                            count:
+                                                type: integer
+                                        required:
+                                            - count
+                                    meta:
+                                        type: object
+                                        properties:
+                                            serialization: {}
+                "400":
+                    description: Error occurred while processing the request
+                    content:
+                        application/json:
+                            schema:
+                                $ref: "#/components/schemas/_rpcErrorResponse"
+                "422":
+                    description: Operation is unprocessable due to validation errors
+                    content:
+                        application/json:
+                            schema:
+                                $ref: "#/components/schemas/_rpcErrorResponse"
+                "500":
+                    description: Internal server error
+                    content:
+                        application/json:
+                            schema:
+                                $ref: "#/components/schemas/_rpcErrorResponse"
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: "#/components/schemas/CommentUpsertManyArgs"
     /comment/delete:
         delete:
             tags:
@@ -3718,6 +3914,55 @@ paths:
                     application/json:
                         schema:
                             $ref: "#/components/schemas/SettingUpsertArgs"
+    /setting/upsertMany:
+        post:
+            tags:
+                - setting
+            summary: Upsert multiple Setting entities
+            operationId: setting_upsertMany
+            responses:
+                "201":
+                    description: Operation succeeded
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                properties:
+                                    data:
+                                        type: object
+                                        properties:
+                                            count:
+                                                type: integer
+                                        required:
+                                            - count
+                                    meta:
+                                        type: object
+                                        properties:
+                                            serialization: {}
+                "400":
+                    description: Error occurred while processing the request
+                    content:
+                        application/json:
+                            schema:
+                                $ref: "#/components/schemas/_rpcErrorResponse"
+                "422":
+                    description: Operation is unprocessable due to validation errors
+                    content:
+                        application/json:
+                            schema:
+                                $ref: "#/components/schemas/_rpcErrorResponse"
+                "500":
+                    description: Internal server error
+                    content:
+                        application/json:
+                            schema:
+                                $ref: "#/components/schemas/_rpcErrorResponse"
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: "#/components/schemas/SettingUpsertManyArgs"
     /setting/delete:
         delete:
             tags:
@@ -6150,6 +6395,36 @@ components:
                 - create
                 - update
             additionalProperties: false
+        UserUpsertManyArgs:
+            type: object
+            properties:
+                by:
+                    type: string
+                    enum:
+                        - myId
+                        - email
+                data:
+                    $ref: "#/components/schemas/UserCreateDataArrayWithoutRelation"
+                update:
+                    type: object
+                    properties:
+                        myId:
+                            type: boolean
+                        createdAt:
+                            type: boolean
+                        updatedAt:
+                            type: boolean
+                        email:
+                            type: boolean
+                        address:
+                            type: boolean
+                        someJson:
+                            type: boolean
+                    additionalProperties: false
+            required:
+                - by
+                - data
+            additionalProperties: false
         UserDeleteArgs:
             type: object
             properties:
@@ -7275,6 +7550,30 @@ components:
                 - where
                 - create
                 - update
+            additionalProperties: false
+        ProfileUpsertManyArgs:
+            type: object
+            properties:
+                by:
+                    type: string
+                    enum:
+                        - id
+                        - userId
+                data:
+                    $ref: "#/components/schemas/ProfileCreateDataArrayWithoutRelation"
+                update:
+                    type: object
+                    properties:
+                        id:
+                            type: boolean
+                        gender:
+                            type: boolean
+                        userId:
+                            type: boolean
+                    additionalProperties: false
+            required:
+                - by
+                - data
             additionalProperties: false
         ProfileDeleteArgs:
             type: object
@@ -9223,6 +9522,39 @@ components:
                 - create
                 - update
             additionalProperties: false
+        PostUpsertManyArgs:
+            type: object
+            properties:
+                by:
+                    type: string
+                    enum:
+                        - id
+                data:
+                    $ref: "#/components/schemas/PostCreateDataArrayWithoutRelation"
+                update:
+                    type: object
+                    properties:
+                        id:
+                            type: boolean
+                        createdAt:
+                            type: boolean
+                        updatedAt:
+                            type: boolean
+                        title:
+                            type: boolean
+                        authorId:
+                            type: boolean
+                        published:
+                            type: boolean
+                        publishedAt:
+                            type: boolean
+                        viewCount:
+                            type: boolean
+                    additionalProperties: false
+            required:
+                - by
+                - data
+            additionalProperties: false
         PostDeleteArgs:
             type: object
             properties:
@@ -10424,6 +10756,29 @@ components:
                 - create
                 - update
             additionalProperties: false
+        CommentUpsertManyArgs:
+            type: object
+            properties:
+                by:
+                    type: string
+                    enum:
+                        - id
+                data:
+                    $ref: "#/components/schemas/CommentCreateDataArrayWithoutRelation"
+                update:
+                    type: object
+                    properties:
+                        id:
+                            type: boolean
+                        postId:
+                            type: boolean
+                        content:
+                            type: boolean
+                    additionalProperties: false
+            required:
+                - by
+                - data
+            additionalProperties: false
         CommentDeleteArgs:
             type: object
             properties:
@@ -11330,6 +11685,30 @@ components:
                 - where
                 - create
                 - update
+            additionalProperties: false
+        SettingUpsertManyArgs:
+            type: object
+            properties:
+                by:
+                    type: string
+                    enum:
+                        - id
+                        - postId
+                data:
+                    $ref: "#/components/schemas/SettingCreateDataArrayWithoutRelation"
+                update:
+                    type: object
+                    properties:
+                        id:
+                            type: boolean
+                        boost:
+                            type: boolean
+                        postId:
+                            type: boolean
+                    additionalProperties: false
+            required:
+                - by
+                - data
             additionalProperties: false
         SettingDeleteArgs:
             type: object
@@ -14890,6 +15269,7 @@ components:
                                           - updateMany
                                           - updateManyAndReturn
                                           - upsert
+                                          - upsertMany
                                           - delete
                                           - deleteMany
                                           - count
@@ -14928,6 +15308,7 @@ components:
                                   - updateMany
                                   - updateManyAndReturn
                                   - upsert
+                                  - upsertMany
                                   - delete
                                   - deleteMany
                                   - count

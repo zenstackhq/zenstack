@@ -221,6 +221,42 @@ describe('CRUD and invalidation', () => {
         });
     });
 
+    it('works with upsertMany and invalidation', async () => {
+        const { queryClient, wrapper } = createWrapper();
+
+        const data: any[] = [];
+
+        nock(makeUrl('User', 'findMany'))
+            .get(/.*/)
+            .reply(200, () => ({ data }))
+            .persist();
+
+        const { result } = renderHook(() => useClientQueries(schema).user.useFindMany(), {
+            wrapper,
+        });
+        await waitFor(() => {
+            expect(result.current.data).toHaveLength(0);
+        });
+
+        nock(makeUrl('User', 'upsertMany'))
+            .post(/.*/)
+            .reply(200, () => {
+                data.push({ id: '1', email: 'foo' }, { id: '2', email: 'bar' });
+                return { data: { count: 2 } };
+            });
+
+        const { result: mutationResult } = renderHook(() => useClientQueries(schema).user.useUpsertMany(), {
+            wrapper,
+        });
+
+        act(() => mutationResult.current.mutate({ by: 'email', data: [{ email: 'foo' }, { email: 'bar' }] }));
+
+        await waitFor(() => {
+            const cacheData = queryClient.getQueryData(getQueryKey('User', 'findMany', undefined));
+            expect(cacheData).toHaveLength(2);
+        });
+    });
+
     it('works with create and no invalidation', async () => {
         const { queryClient, wrapper } = createWrapper();
 

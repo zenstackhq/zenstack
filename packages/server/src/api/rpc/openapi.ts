@@ -30,7 +30,7 @@ const GET_OPERATIONS = new Set<string>([
     'exists',
 ]);
 // Operations that use POST with request body (201 on success)
-const POST_OPERATIONS = new Set<string>(['create', 'createMany', 'createManyAndReturn', 'upsert']);
+const POST_OPERATIONS = new Set<string>(['create', 'createMany', 'createManyAndReturn', 'upsert', 'upsertMany']);
 // Operations that use PUT with request body
 const PUT_OPERATIONS = new Set<string>(['update', 'updateMany', 'updateManyAndReturn']);
 // Operations that use DELETE with args in ?q= query parameter
@@ -87,6 +87,10 @@ const OPERATION_INFO: Record<string, OperationInfo> = {
     upsert: {
         summary: (m) => `Upsert a ${m}`,
         dataSchema: (ref) => ref,
+    },
+    upsertMany: {
+        summary: (m) => `Upsert multiple ${m} entities`,
+        dataSchema: () => ({ type: 'object', properties: { count: { type: 'integer' } }, required: ['count'] }),
     },
     delete: {
         summary: (m) => `Delete a ${m}`,
@@ -316,7 +320,7 @@ export class RPCApiSpecGenerator<Schema extends SchemaDef = SchemaDef> {
         if (GET_OPERATIONS.has(op)) return 'read';
         if (DELETE_OPERATIONS.has(op)) return 'delete';
         if (PUT_OPERATIONS.has(op)) return 'update';
-        // create/createMany/createManyAndReturn/upsert → 'create'
+        // create/createMany/createManyAndReturn/upsert/upsertMany → 'create'
         return 'create';
     }
 

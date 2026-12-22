@@ -31,6 +31,7 @@ import type {
     UpdateManyAndReturnArgs,
     UpdateManyArgs,
     UpsertArgs,
+    UpsertManyArgs,
 } from '../crud-types';
 import {
     CoreCreateOperations,
@@ -277,6 +278,7 @@ export class ZodSchemaFactory<
             this.makeUpdateManySchema(m);
             this.makeUpdateManyAndReturnSchema(m);
             this.makeUpsertSchema(m);
+            this.makeUpsertManySchema(m);
             this.makeDeleteSchema(m);
             this.makeDeleteManySchema(m);
             this.makeCountSchema(m);
@@ -2030,6 +2032,31 @@ export class ZodSchemaFactory<
     }
 
     @cache()
+    makeUpsertManySchema<Model extends GetModels<Schema>>(
+        model: Model,
+        options?: CreateSchemaOptions,
+    ): ZodType<UpsertManyArgs<Schema, Model, Options, ExtQueryArgs>> {
+        const constraintNames = getUniqueFields(this.schema, model).map((uf) => uf.name);
+        const bySchema = constraintNames.length > 0 ? z.enum(constraintNames as [string, ...string[]]) : z.never();
+
+        const modelDef = requireModel(this.schema, model);
+        const updatableFields = Object.values(modelDef.fields)
+            .filter((f) => !f.relation && !f.computed && !f.isDiscriminator)
+            .map((f) => f.name);
+
+        const baseSchema = z.strictObject({
+            by: bySchema,
+            data: this.makeCreateDataSchema(model, true, [], true, options),
+            update: z
+                .strictObject(Object.fromEntries(updatableFields.map((f) => [f, z.boolean().optional()])))
+                .optional(),
+        });
+        const schema = this.mergePluginArgsSchema(baseSchema, 'upsertMany');
+        this.registerSchema(`${model}UpsertManyArgs`, schema);
+        return schema as unknown as ZodType<UpsertManyArgs<Schema, Model, Options, ExtQueryArgs>>;
+    }
+
+    @cache()
     private makeUpdateDataSchema(
         model: string,
         withoutFields: string[] = [],
@@ -2511,8 +2538,8 @@ export class ZodSchemaFactory<
         if (operation in plugin.queryArgs && plugin.queryArgs[operation]) {
             // most specific operation takes highest precedence
             result = plugin.queryArgs[operation];
-        } else if (operation === 'upsert') {
-            // upsert is special: it's in both CoreCreateOperations and CoreUpdateOperations
+        } else if (operation === 'upsert' || operation === 'upsertMany') {
+            // upserts are special: they're in both CoreCreateOperations and CoreUpdateOperations
             // so we need to merge both $create and $update schemas to match the type system
             const createSchema =
                 '$create' in plugin.queryArgs && plugin.queryArgs['$create'] ? plugin.queryArgs['$create'] : undefined;

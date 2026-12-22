@@ -60,6 +60,7 @@ import type {
     UpdateManyAndReturnArgs,
     UpdateManyArgs,
     UpsertArgs,
+    UpsertManyArgs,
 } from '@zenstackhq/orm';
 import type { GetModels, SchemaDef } from '@zenstackhq/schema';
 import { getContext, setContext } from 'svelte';
@@ -339,6 +340,10 @@ export type ModelQueryHooks<
         useUpsert<T extends UpsertArgs<Schema, Model, Options, ExtQueryArgs, ExtResult>>(
             options?: Accessor<ModelMutationOptions<SimplifiedPlainResult<Schema, Model, T, Options, ExtResult>, T>>,
         ): ModelMutationModelResult<Schema, Model, T, false, Options, ExtResult>;
+
+        useUpsertMany<T extends UpsertManyArgs<Schema, Model, Options, ExtQueryArgs>>(
+            options?: Accessor<ModelMutationOptions<BatchResult, T>>,
+        ): ModelMutationResult<BatchResult, T>;
         useDelete<T extends DeleteArgs<Schema, Model, Options, ExtQueryArgs, ExtResult>>(
             options?: Accessor<ModelMutationOptions<SimplifiedPlainResult<Schema, Model, T, Options, ExtResult>, T>>,
         ): ModelMutationModelResult<Schema, Model, T, false, Options, ExtResult>;
@@ -508,6 +513,10 @@ export function useModelQueries<
 
         useUpsert: (options?: any) => {
             return useInternalMutation(schema, modelName, 'POST', 'upsert', options);
+        },
+
+        useUpsertMany: (options?: any) => {
+            return useInternalMutation(schema, modelName, 'POST', 'upsertMany', options);
         },
 
         useDelete: (options?: any) => {
