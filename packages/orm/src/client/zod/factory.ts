@@ -621,7 +621,10 @@ export class ZodSchemaFactory<
                     }
                 } else if (fieldDef.array) {
                     // array field
-                    fieldSchema = this.makeArrayFilterSchema(fieldDef.type, allowedFilterKinds);
+                    fieldSchema = this.makeArrayFilterSchema(
+                        this.getEffectiveFieldType(fieldDef.type),
+                        allowedFilterKinds,
+                    );
                 } else if (this.isTypeDefType(fieldDef.type) && !isPrimitiveTypeDef(this.schema, fieldDef.type)) {
                     fieldSchema = this.makeTypedJsonFilterSchema(
                         fieldDef.type,
@@ -681,7 +684,7 @@ export class ZodSchemaFactory<
                                         }
                                     } else {
                                         fieldSchema = this.makePrimitiveFilterSchema(
-                                            def.type as BuiltinType,
+                                            this.getEffectiveFieldType(def.type) as BuiltinType,
                                             !!def.optional,
                                             false,
                                             undefined,
@@ -777,7 +780,10 @@ export class ZodSchemaFactory<
                             undefined,
                         ).optional();
                     } else if (fieldDef.array) {
-                        fieldSchemas[fieldName] = this.makeArrayFilterSchema(fieldDef.type, undefined).optional();
+                        fieldSchemas[fieldName] = this.makeArrayFilterSchema(
+                            this.getEffectiveFieldType(fieldDef.type),
+                            undefined,
+                        ).optional();
                     } else {
                         fieldSchemas[fieldName] = this.makePrimitiveFilterSchema(
                             this.getEffectiveFieldType(fieldDef.type) as BuiltinType,
@@ -1750,7 +1756,7 @@ export class ZodSchemaFactory<
                     if (fieldDef.type === 'Json') {
                         // DbNull for Json fields
                         fieldSchema = z.union([fieldSchema, z.instanceof(DbNullClass)]);
-                    } else if (this.isTypeDefType(fieldDef.type)) {
+                    } else if (this.isTypeDefType(fieldDef.type) && !isPrimitiveTypeDef(this.schema, fieldDef.type)) {
                         fieldSchema = this.makeNullableTypedJsonMutationSchema(fieldSchema);
                     } else {
                         fieldSchema = fieldSchema.nullable();
@@ -2124,7 +2130,7 @@ export class ZodSchemaFactory<
                     if (fieldDef.type === 'Json') {
                         // DbNull for Json fields
                         fieldSchema = z.union([fieldSchema, z.instanceof(DbNullClass)]);
-                    } else if (this.isTypeDefType(fieldDef.type)) {
+                    } else if (this.isTypeDefType(fieldDef.type) && !isPrimitiveTypeDef(this.schema, fieldDef.type)) {
                         fieldSchema = this.makeNullableTypedJsonMutationSchema(fieldSchema);
                     } else {
                         fieldSchema = fieldSchema.nullable();

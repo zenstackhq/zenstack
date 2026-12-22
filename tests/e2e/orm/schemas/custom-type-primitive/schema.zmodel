@@ -4,12 +4,14 @@ datasource db {
 }
 
 model User {
-    id       String    @id @default(nanoid())
-    name     UserName
-    contacts Contact[]
-    age      Age?      @default(18)
-    scores   Score[]
-    posts    Post[]
+    id           String        @id @default(nanoid())
+    name         UserName
+    contacts     Contact[]
+    age          Age?          @default(18)
+    scores       Score[]
+    posts        Post[]
+    comments     Comment[]
+    commentLikes CommentLike[]
 }
 
 model Post {
@@ -17,6 +19,28 @@ model Post {
     authorId String
     author   User      @relation(fields: [authorId], references: [id])
     tags     PostTag[] @length(2, 3)
+    comments Comment[]
+}
+
+model Comment {
+    id       CommentId     @id
+    authorId String
+    author   User          @relation(fields: [authorId], references: [id])
+    postId   String
+    post     Post          @relation(fields: [postId], references: [id])
+    content  String
+    likes    CommentLike[]
+}
+
+model CommentLike {
+    userId    String
+    user      User      @relation(fields: [userId], references: [id])
+    commentId CommentId
+    comment   Comment   @relation(fields: [commentId], references: [id])
+    @@id([commentId, userId])
+}
+
+type CommentId with String {
 }
 
 type UserName with String {

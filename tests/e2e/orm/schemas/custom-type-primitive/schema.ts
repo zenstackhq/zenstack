@@ -47,6 +47,18 @@ export class SchemaType implements SchemaDef {
                     type: "Post",
                     array: true,
                     relation: { opposite: "author" }
+                },
+                comments: {
+                    name: "comments",
+                    type: "Comment",
+                    array: true,
+                    relation: { opposite: "author" }
+                },
+                commentLikes: {
+                    name: "commentLikes",
+                    type: "CommentLike",
+                    array: true,
+                    relation: { opposite: "user" }
                 }
             },
             idFields: ["id"],
@@ -82,15 +94,117 @@ export class SchemaType implements SchemaDef {
                     type: "PostTag",
                     array: true,
                     attributes: [{ name: "@length", args: [{ name: "min", value: ExpressionUtils.literal(2) }, { name: "max", value: ExpressionUtils.literal(3) }] }] as readonly AttributeApplication[]
+                },
+                comments: {
+                    name: "comments",
+                    type: "Comment",
+                    array: true,
+                    relation: { opposite: "post" }
                 }
             },
             idFields: ["id"],
             uniqueFields: {
                 id: { type: "String" }
             }
+        },
+        Comment: {
+            name: "Comment",
+            fields: {
+                id: {
+                    name: "id",
+                    type: "CommentId",
+                    id: true,
+                    attributes: [{ name: "@id" }] as readonly AttributeApplication[]
+                },
+                authorId: {
+                    name: "authorId",
+                    type: "String",
+                    foreignKeyFor: [
+                        "author"
+                    ] as readonly string[]
+                },
+                author: {
+                    name: "author",
+                    type: "User",
+                    attributes: [{ name: "@relation", args: [{ name: "fields", value: ExpressionUtils.array("String", [ExpressionUtils.field("authorId")]) }, { name: "references", value: ExpressionUtils.array("String", [ExpressionUtils.field("id")]) }] }] as readonly AttributeApplication[],
+                    relation: { opposite: "comments", fields: ["authorId"], references: ["id"] }
+                },
+                postId: {
+                    name: "postId",
+                    type: "String",
+                    foreignKeyFor: [
+                        "post"
+                    ] as readonly string[]
+                },
+                post: {
+                    name: "post",
+                    type: "Post",
+                    attributes: [{ name: "@relation", args: [{ name: "fields", value: ExpressionUtils.array("String", [ExpressionUtils.field("postId")]) }, { name: "references", value: ExpressionUtils.array("String", [ExpressionUtils.field("id")]) }] }] as readonly AttributeApplication[],
+                    relation: { opposite: "comments", fields: ["postId"], references: ["id"] }
+                },
+                content: {
+                    name: "content",
+                    type: "String"
+                },
+                likes: {
+                    name: "likes",
+                    type: "CommentLike",
+                    array: true,
+                    relation: { opposite: "comment" }
+                }
+            },
+            idFields: ["id"],
+            uniqueFields: {
+                id: { type: "CommentId" }
+            }
+        },
+        CommentLike: {
+            name: "CommentLike",
+            fields: {
+                userId: {
+                    name: "userId",
+                    type: "String",
+                    id: true,
+                    foreignKeyFor: [
+                        "user"
+                    ] as readonly string[]
+                },
+                user: {
+                    name: "user",
+                    type: "User",
+                    attributes: [{ name: "@relation", args: [{ name: "fields", value: ExpressionUtils.array("String", [ExpressionUtils.field("userId")]) }, { name: "references", value: ExpressionUtils.array("String", [ExpressionUtils.field("id")]) }] }] as readonly AttributeApplication[],
+                    relation: { opposite: "commentLikes", fields: ["userId"], references: ["id"] }
+                },
+                commentId: {
+                    name: "commentId",
+                    type: "CommentId",
+                    id: true,
+                    foreignKeyFor: [
+                        "comment"
+                    ] as readonly string[]
+                },
+                comment: {
+                    name: "comment",
+                    type: "Comment",
+                    attributes: [{ name: "@relation", args: [{ name: "fields", value: ExpressionUtils.array("String", [ExpressionUtils.field("commentId")]) }, { name: "references", value: ExpressionUtils.array("String", [ExpressionUtils.field("id")]) }] }] as readonly AttributeApplication[],
+                    relation: { opposite: "likes", fields: ["commentId"], references: ["id"] }
+                }
+            },
+            attributes: [
+                { name: "@@id", args: [{ name: "fields", value: ExpressionUtils.array("String", [ExpressionUtils.field("commentId"), ExpressionUtils.field("userId")]) }] }
+            ] as readonly AttributeApplication[],
+            idFields: ["userId", "commentId"],
+            uniqueFields: {
+                commentId_userId: { commentId: { type: "CommentId" }, userId: { type: "String" } }
+            }
         }
     } as const;
     typeDefs = {
+        CommentId: {
+            name: "CommentId",
+            base: "String",
+            fields: {}
+        },
         UserName: {
             name: "UserName",
             base: "String",
