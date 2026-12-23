@@ -168,6 +168,48 @@ describe('Policy post-update tests', () => {
         await expect(db.foo.findUnique({ where: { id: 2 } })).resolves.toMatchObject({ x: 3 });
     });
 
+    it('checks every row of an update that is too large for one statement', async () => {
+        // 41 snapshot fields for 2,000 rows are 82,000 parameters, PostgreSQL accepts 65,535
+        const fields = Array.from({ length: 40 }, (_, i) => `f${i}`);
+        const db = await createPolicyTestClient(
+            `
+            model Foo {
+                id Int @id
+                x  Int
+                ${fields.map((f) => `${f} Int @default(0)`).join('\n')}
+                @@allow('all', true)
+                @@allow('post-update', x != before().x && ${fields.map((f) => `${f} == before().${f}`).join(' && ')})
+            }
+            `,
+        );
+        const ids = Array.from({ length: 2000 }, (_, i) => i + 1);
+        await db.$unuseAll().foo.createMany({ data: ids.map((id) => ({ id, x: id })) });
+
+        // only the last row keeps its value
+        await expect(db.foo.updateMany({ data: { x: 2000 } })).toBeRejectedByPolicy();
+        await expect(db.foo.count({ where: { x: 2000 } })).resolves.toBe(1);
+
+        await expect(db.foo.updateMany({ data: { x: 0 } })).resolves.toMatchObject({ count: 2000 });
+    });
+
+    it('checks an update of many rows without before()', async () => {
+        const db = await createPolicyTestClient(
+            `
+            model Foo {
+                id Int @id
+                x  Int
+                @@allow('all', true)
+                @@deny('post-update', x > 1)
+            }
+            `,
+        );
+        const ids = Array.from({ length: 12000 }, (_, i) => i + 1);
+        await db.$unuseAll().foo.createMany({ data: ids.map((id) => ({ id, x: 0 })) });
+
+        await expect(db.foo.updateMany({ data: { x: 2 } })).toBeRejectedByPolicy();
+        await expect(db.foo.updateMany({ data: { x: 1 } })).resolves.toMatchObject({ count: 12000 });
+    });
+
     it('rejects accessing relation fields from before', async () => {
         await expect(
             createPolicyTestClient(
