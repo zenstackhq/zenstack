@@ -859,6 +859,48 @@ describe('REST server tests', () => {
                     // });
                 });
 
+                it('combines the values of a repeated filter parameter', async () => {
+                    await client.user.create({
+                        data: {
+                            myId: 'user1',
+                            email: 'user1@abc.com',
+                            posts: {
+                                create: [
+                                    { id: 1, title: 'apple pie', viewCount: 1 },
+                                    { id: 2, title: 'pie', viewCount: 20 },
+                                    { id: 3, title: 'apple', viewCount: 30 },
+                                ],
+                            },
+                        },
+                    });
+
+                    let r = await handler({
+                        method: 'get',
+                        path: '/post',
+                        query: { ['filter[title$contains]']: ['apple', 'pie'] },
+                        client,
+                    });
+                    expect(r.body.data.map((item: any) => item.id)).toEqual([1]);
+
+                    r = await handler({
+                        method: 'get',
+                        path: '/post',
+                        query: { ['filter[viewCount$gt]']: ['10', '0'] },
+                        client,
+                    });
+                    expect(r.body.data.map((item: any) => item.id)).toEqual([2, 3]);
+
+                    // every value must start again from the root model
+                    r = await handler({
+                        method: 'get',
+                        path: '/post',
+                        query: { ['filter[author][email$contains]']: ['user1', 'abc'] },
+                        client,
+                    });
+                    expect(r.status).toBe(200);
+                    expect(r.body.data).toHaveLength(3);
+                });
+
                 it('related data filtering', async () => {
                     await client.user.create({
                         data: {
