@@ -194,6 +194,39 @@ describe('Policy post-update tests', () => {
         await expect(db.foo.updateMany({ data: { x: 0 } })).resolves.toMatchObject({ count: 2000 });
     });
 
+    it('leaves room for the parameters of the policy in a large update', async () => {
+        const fields = Array.from({ length: 40 }, (_, i) => `f${i}`);
+        const db = await createPolicyTestClient(
+            `
+            type Auth {
+                id   Int
+                tags String[]
+                @@auth
+            }
+
+            model Foo {
+                id  Int @id
+                x   Int
+                tag String
+                ${fields.map((f) => `${f} Int @default(0)`).join('\n')}
+                @@allow('all', true)
+                @@allow('post-update', tag in auth().tags && x != before().x && ${fields.map((f) => `${f} == before().${f}`).join(' && ')})
+            }
+            `,
+        );
+        const ids = Array.from({ length: 600 }, (_, i) => i + 1);
+        await db.$unuseAll().foo.createMany({ data: ids.map((id) => ({ id, x: id, tag: 't1' })) });
+
+        // 500 rows with 42 parameters each and 12,000 tags are 33,000 parameters, SQLite accepts 32,766
+        const tags = Array.from({ length: 12000 }, (_, i) => `t${i}`);
+        await expect(db.$setAuth({ id: 1, tags }).foo.updateMany({ data: { x: 0 } })).resolves.toMatchObject({
+            count: 600,
+        });
+        await expect(
+            db.$setAuth({ id: 1, tags: tags.slice(2) }).foo.updateMany({ data: { x: 1 } }),
+        ).toBeRejectedByPolicy();
+    });
+
     it('checks an update of many rows without before()', async () => {
         const db = await createPolicyTestClient(
             `

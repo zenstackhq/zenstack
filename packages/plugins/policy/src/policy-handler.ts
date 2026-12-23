@@ -14,6 +14,7 @@ import {
     AndNode,
     BinaryOperationNode,
     ColumnNode,
+    createQueryId,
     DefaultInsertValueNode,
     DeleteQueryNode,
     expressionBuilder,
@@ -70,10 +71,8 @@ export type MutationQueryNode = InsertQueryNode | UpdateQueryNode | DeleteQueryN
 
 type FieldLevelPolicyOperations = Exclude<CRUD_EXT, 'create' | 'delete'>;
 
-// limits of one post-update check statement: SQLite allows an expression depth of 1,000 and
-// 32,766 parameters, PostgreSQL 65,535 parameters
+// SQLite allows an expression depth of 1,000 in the post-update check statement
 const MAX_CHECK_ROWS = 500;
-const MAX_CHECK_PARAMETERS = 30_000;
 
 export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransformer {
     private readonly dialect: BaseCrudDialect<Schema>;
@@ -434,7 +433,10 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
 
         const beforeUpdateFields = beforeUpdateInfo?.fields;
         const parametersPerRow = idFields.length + (beforeUpdateFields?.length ?? 0);
-        const batchSize = Math.min(MAX_CHECK_ROWS, Math.floor(MAX_CHECK_PARAMETERS / parametersPerRow));
+        const postUpdateFilter = this.buildPolicyFilter(model, undefined, 'post-update');
+        const maxParameters = this.dialect.provider === 'sqlite' ? 32_766 : 65_535;
+        const parametersForRows = maxParameters - this.countParameters(postUpdateFilter);
+        const batchSize = Math.max(1, Math.min(MAX_CHECK_ROWS, Math.floor(parametersForRows / parametersPerRow)));
         let passedRows = 0;
         for (let i = 0; i < postUpdateRows.length; i += batchSize) {
             passedRows += await this.countRowsPassingPostUpdate(
@@ -442,6 +444,7 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
                 postUpdateRows.slice(i, i + batchSize),
                 beforeUpdateFields,
                 beforeUpdateRows.slice(i, i + batchSize),
+                postUpdateFilter,
                 proceed,
             );
         }
@@ -455,18 +458,21 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
         }
     }
 
+    private countParameters(filter: OperationNode) {
+        const query: SelectQueryNode = { kind: 'SelectQueryNode', where: WhereNode.create(filter) };
+        return this.client.$qb.getExecutor().compileQuery(query, createQueryId()).parameters.length;
+    }
+
     private async countRowsPassingPostUpdate(
         model: string,
         postUpdateRows: Record<string, unknown>[],
         beforeUpdateFields: string[] | undefined,
         beforeUpdateRows: Record<string, unknown>[],
+        postUpdateFilter: OperationNode,
         proceed: ProceedKyselyQueryFunction,
     ) {
         // entities updated filter
         const idConditions = this.buildIdConditions(model, postUpdateRows);
-
-        // post-update policy filter
-        const postUpdateFilter = this.buildPolicyFilter(model, undefined, 'post-update');
 
         // read the post-update row with filter applied
 
