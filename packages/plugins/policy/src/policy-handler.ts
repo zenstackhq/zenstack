@@ -434,9 +434,7 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
         const beforeUpdateFields = beforeUpdateInfo?.fields;
         const parametersPerRow = idFields.length + (beforeUpdateFields?.length ?? 0);
         const postUpdateFilter = this.buildPolicyFilter(model, undefined, 'post-update');
-        const maxParameters = this.dialect.provider === 'sqlite' ? 32_766 : 65_535;
-        const parametersForRows = maxParameters - this.countParameters(postUpdateFilter);
-        const batchSize = Math.max(1, Math.min(MAX_CHECK_ROWS, Math.floor(parametersForRows / parametersPerRow)));
+        const batchSize = this.getBatchSize(postUpdateFilter, parametersPerRow);
         let passedRows = 0;
         for (let i = 0; i < postUpdateRows.length; i += batchSize) {
             passedRows += await this.countRowsPassingPostUpdate(
@@ -458,9 +456,13 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
         }
     }
 
-    private countParameters(filter: OperationNode) {
+    private getBatchSize(filter: OperationNode, parametersPerRow: number) {
         const query: SelectQueryNode = { kind: 'SelectQueryNode', where: WhereNode.create(filter) };
-        return this.client.$qb.getExecutor().compileQuery(query, createQueryId()).parameters.length;
+        const { parameters } = this.client.$qb.getExecutor().compileQuery(query, createQueryId());
+        // below the limits of 32,766 for SQLite and 65,535 for the others, mapped enums add parameters later
+        const maxParameters = this.dialect.provider === 'sqlite' ? 30_000 : 60_000;
+        const batchSize = Math.floor((maxParameters - parameters.length) / parametersPerRow);
+        return Math.max(1, Math.min(MAX_CHECK_ROWS, batchSize));
     }
 
     private async countRowsPassingPostUpdate(
