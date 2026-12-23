@@ -899,6 +899,15 @@ describe('REST server tests', () => {
                     });
                     expect(r.status).toBe(200);
                     expect(r.body.data).toHaveLength(3);
+
+                    r = await handler({
+                        method: 'get',
+                        path: '/post',
+                        query: { ['filter[author][email$contains]']: ['user1', 'missing'] },
+                        client,
+                    });
+                    expect(r.status).toBe(200);
+                    expect(r.body.data).toHaveLength(0);
                 });
 
                 it('related data filtering', async () => {
