@@ -1456,7 +1456,7 @@ export class RestApiHandler<Schema extends SchemaDef = SchemaDef> implements Api
         return new tsjapi.Paginator(() => ({
             first: this.replaceURLSearchParams(baseUrl, { 'page[limit]': limit }),
             last: this.replaceURLSearchParams(baseUrl, {
-                'page[offset]': (totalPages - 1) * limit,
+                'page[offset]': Math.max(totalPages - 1, 0) * limit,
             }),
             prev:
                 offset - limit >= 0 && offset - limit <= total - 1
