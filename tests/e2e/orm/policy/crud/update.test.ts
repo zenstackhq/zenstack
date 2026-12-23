@@ -1206,6 +1206,35 @@ model Foo {
             await expect(db.foo.findUnique({ where: { id: 1 } })).resolves.toMatchObject({ x: 1 });
         });
 
+        it('reads back every row of a large update', async () => {
+            const db = await createPolicyTestClient(
+                `
+model Foo {
+    id Int @id
+    x  Int
+    @@allow('create,update', true)
+    @@allow('read', x == 0 || id < 1200)
+}
+`,
+            );
+
+            if (db.$schema.provider.type === 'mysql') {
+                // mysql doesn't support returning
+                return;
+            }
+
+            const ids = Array.from({ length: 1200 }, (_, i) => i + 1);
+            await db.$unuseAll().foo.createMany({ data: ids.map((id) => ({ id, x: 1 })) });
+
+            const r = await db.$qb.updateTable('Foo').set({ x: 0 }).returningAll().execute();
+            expect(r.map((row: any) => row.id)).toEqual(ids);
+
+            // only the last row can't be read back
+            await expect(db.$qb.updateTable('Foo').set({ x: 1 }).returningAll().execute()).toBeRejectedByPolicy([
+                'result is not allowed to be read back',
+            ]);
+        });
+
         it('works with insert on conflict do update', async () => {
             const db = await createPolicyTestClient(
                 `
