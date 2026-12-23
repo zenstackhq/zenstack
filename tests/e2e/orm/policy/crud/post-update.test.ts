@@ -183,7 +183,9 @@ describe('Policy post-update tests', () => {
             `,
         );
         const ids = Array.from({ length: 2000 }, (_, i) => i + 1);
-        await db.$unuseAll().foo.createMany({ data: ids.map((id) => ({ id, x: id })) });
+        for (let i = 0; i < ids.length; i += 500) {
+            await db.$unuseAll().foo.createMany({ data: ids.slice(i, i + 500).map((id) => ({ id, x: id })) });
+        }
 
         // only the last row keeps its value
         await expect(db.foo.updateMany({ data: { x: 2000 } })).toBeRejectedByPolicy();

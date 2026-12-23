@@ -70,9 +70,9 @@ export type MutationQueryNode = InsertQueryNode | UpdateQueryNode | DeleteQueryN
 
 type FieldLevelPolicyOperations = Exclude<CRUD_EXT, 'create' | 'delete'>;
 
-// limits of one post-update check statement: PostgreSQL accepts 65,535 parameters, and the
-// id conditions of several thousand rows nest deep enough to overflow the call stack
-const MAX_CHECK_ROWS = 1000;
+// limits of one post-update check statement: SQLite allows an expression depth of 1,000 and
+// 32,766 parameters, PostgreSQL 65,535 parameters
+const MAX_CHECK_ROWS = 500;
 const MAX_CHECK_PARAMETERS = 30_000;
 
 export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransformer {
