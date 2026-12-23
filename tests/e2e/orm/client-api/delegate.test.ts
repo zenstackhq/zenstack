@@ -922,6 +922,24 @@ describe('Delegate model tests ', () => {
             ]);
         });
 
+        it('reads back every row of a large createManyAndReturn and updateManyAndReturn', async () => {
+            if (client.$schema.provider.type === ('mysql' as any)) {
+                return;
+            }
+
+            const ids = Array.from({ length: 1200 }, (_, i) => i + 1001);
+            const created = await client.ratedVideo.createManyAndReturn({
+                data: ids.map((id) => ({ id, duration: 100, url: `v${id}`, rating: 1 })),
+            });
+            expect(created.map((r) => r.id).sort((a, b) => a - b)).toEqual(ids);
+
+            const updated = await client.asset.updateManyAndReturn({
+                where: { id: { gt: 1000 } },
+                data: { viewCount: 1 },
+            });
+            expect(updated.map((r) => r.id).sort((a, b) => a - b)).toEqual(ids);
+        });
+
         it('works with upsert', async () => {
             await expect(
                 // @ts-expect-error

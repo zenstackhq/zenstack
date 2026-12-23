@@ -1221,17 +1221,23 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
 
         // do a select (with policy) in place of returning
         const { mutationModel } = this.getMutationModel(node);
-        const idConditions = this.buildIdConditions(mutationModel, result.rows);
         const policyFilter = this.buildPolicyFilter(mutationModel, undefined, 'read');
 
-        const select: SelectQueryNode = {
-            kind: 'SelectQueryNode',
-            from: FromNode.create([TableNode.create(mutationModel)]),
-            where: WhereNode.create(conjunction(this.dialect, [idConditions, policyFilter])),
-            selections: node.returning.selections,
-        };
-        const selectResult = await proceed(select);
-        return selectResult;
+        // the id conditions are nested ORs, and SQLite allows an expression depth of 1,000
+        const batchSize = 500;
+        const rows: any[] = [];
+        for (let i = 0; i < result.rows.length; i += batchSize) {
+            const idConditions = this.buildIdConditions(mutationModel, result.rows.slice(i, i + batchSize));
+            const select: SelectQueryNode = {
+                kind: 'SelectQueryNode',
+                from: FromNode.create([TableNode.create(mutationModel)]),
+                where: WhereNode.create(conjunction(this.dialect, [idConditions, policyFilter])),
+                selections: node.returning.selections,
+            };
+            const selectResult = await proceed(select);
+            rows.push(...selectResult.rows);
+        }
+        return { rows };
     }
 
     private buildIdConditions(table: string, rows: any[]): OperationNode {
