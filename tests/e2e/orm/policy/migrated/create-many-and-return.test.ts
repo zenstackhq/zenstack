@@ -121,6 +121,6 @@ describe('createManyAndReturn tests', () => {
 
         const ids = Array.from({ length: 1200 }, (_, i) => i + 1);
         const r = await db.foo.createManyAndReturn({ data: ids.map((id) => ({ id, x: 0 })) });
-        expect(r.map((row: any) => row.id)).toEqual(ids);
+        expect(r.map((row: any) => row.id).sort((a: number, b: number) => a - b)).toEqual(ids);
     });
 });

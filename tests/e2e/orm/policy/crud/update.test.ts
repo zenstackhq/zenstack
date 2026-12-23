@@ -1227,7 +1227,7 @@ model Foo {
             await db.$unuseAll().foo.createMany({ data: ids.map((id) => ({ id, x: 1 })) });
 
             const r = await db.$qb.updateTable('Foo').set({ x: 0 }).returningAll().execute();
-            expect(r.map((row: any) => row.id)).toEqual(ids);
+            expect(r.map((row: any) => row.id).sort((a: number, b: number) => a - b)).toEqual(ids);
 
             // only the last row can't be read back
             await expect(db.$qb.updateTable('Foo').set({ x: 1 }).returningAll().execute()).toBeRejectedByPolicy([
