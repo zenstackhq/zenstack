@@ -47,6 +47,7 @@ import { match } from 'ts-pattern';
 import { ColumnCollector } from './column-collector';
 import { ExpressionTransformer } from './expression-transformer';
 import type { PolicyPluginOptions } from './options';
+import { TargetTableIsolator } from './target-table-isolator';
 import type { Policy, PolicyOperation } from './types';
 import {
     buildIsFalse,
@@ -667,6 +668,8 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
             }
         }
 
+        filter = this.isolateTargetTable(filter, mutationModel);
+
         let returning = result.returning;
 
         // regarding returning:
@@ -703,10 +706,18 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
             }
         }
 
+        filter = this.isolateTargetTable(filter, mutationModel);
+
         return {
             ...result,
             where: WhereNode.create(result.where ? conjunction(this.dialect, [result.where.where, filter]) : filter),
         };
+    }
+
+    private isolateTargetTable(filter: OperationNode, mutationModel: string) {
+        return this.dialect.provider === 'mysql'
+            ? new TargetTableIsolator(mutationModel).transformNode(filter)
+            : filter;
     }
 
     // #endregion
