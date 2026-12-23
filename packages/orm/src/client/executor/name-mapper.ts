@@ -712,10 +712,10 @@ export class QueryNameMapper extends OperationNodeTransformer {
         for (const selection of node.selections ?? []) {
             const processedSelections: { originalField?: string; selection: SelectionNode }[] = [];
             if (SelectAllNode.is(selection.selection)) {
-                // expand `selectAll` to all fields with name mapping if the
-                // inner-most scope is not already mapped
+                // expand `selectAll` to all fields with name mapping if the inner-most scope is
+                // not already mapped, or the model has enum values to map
                 const scope = this.requireCurrentScope();
-                if (scope?.model && !scope.namesMapped) {
+                if (scope?.model && (!scope.namesMapped || this.modelUsesEnumWithMappedValues(scope.model))) {
                     // expand
                     processedSelections.push(...this.createSelectAllFields(scope.model, scope.alias));
                 } else {
