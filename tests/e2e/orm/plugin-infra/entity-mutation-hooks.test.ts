@@ -57,6 +57,32 @@ describe('Entity mutation hooks tests', () => {
         }
     });
 
+    it('computes selected result fields before omitting their dependencies', async () => {
+        const options = { omit: { user: { name: true } }, dialect: {} as any } as const;
+        const db = await createTestClient<typeof schema, typeof options>(schema, options);
+        try {
+            const client = db.$use({
+                id: 'greeting',
+                result: { user: { greeting: { needs: { name: true }, compute: (user) => 'Hello ' + user.name } } },
+                onEntityMutation: {
+                    $all: {
+                        async afterEntityMutation({ loadAfterMutationEntities }) {
+                            await loadAfterMutationEntities();
+                        },
+                    },
+                },
+            });
+            await expect(
+                client.user.create({
+                    data: { email: 'example@test.com', name: 'Alice' },
+                    select: { greeting: true },
+                }),
+            ).resolves.toEqual({ greeting: 'Hello Alice' });
+        } finally {
+            await db.$disconnect();
+        }
+    });
+
     it('can intercept all mutations', async () => {
         const beforeCalled = { create: false, update: false, delete: false };
         const afterCalled = { create: false, update: false, delete: false };
