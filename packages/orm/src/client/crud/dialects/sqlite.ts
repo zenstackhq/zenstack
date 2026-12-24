@@ -551,6 +551,11 @@ export class SqliteCrudDialect<Schema extends SchemaDef> extends BaseCrudDialect
         return this.eb.cast(expression, 'text') as unknown as T;
     }
 
+    override castJson<T extends Expression<any>>(expression: T): T {
+        // JSON is stored as text
+        return expression;
+    }
+
     override trimTextQuotes<T extends Expression<string>>(expression: T): T {
         return this.eb.fn('trim', [expression, sql.lit('"')]) as unknown as T;
     }

@@ -72,7 +72,7 @@ enum ExpressionContext {
  * Reads value from an environment variable.
  */
 function env(name: String): String {
-}
+} @@@expressionContext([])
 
 /**
  * Gets current date-time (as DateTime type).

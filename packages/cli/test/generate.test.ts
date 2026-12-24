@@ -102,6 +102,32 @@ model User {
         expect(fs.existsSync(path.join(workDir, 'zenstack/schema-lite.ts'))).toBe(true);
     });
 
+    it('should leave functions implemented in ZModel out of the lite schema', async () => {
+        const { workDir } = await createProject(`
+plugin policy {
+    provider = '${path.resolve(__dirname, '../../plugins/policy/dist/index.mjs')}'
+}
+
+function isPositive(n: Int): Boolean {
+    n > 0
+}
+
+function isEven(n: Int): Boolean
+
+model User {
+    id    String @id @default(cuid())
+    score Int
+    @@allow('read', isPositive(score) && isEven(score))
+}
+`);
+        runCli('generate --lite', workDir);
+        const full = fs.readFileSync(path.join(workDir, 'zenstack/schema.ts'), 'utf-8');
+        const lite = fs.readFileSync(path.join(workDir, 'zenstack/schema-lite.ts'), 'utf-8');
+        expect(full).toContain('isPositive');
+        expect(lite).not.toContain('isPositive');
+        expect(lite).toContain('isEven');
+    });
+
     it('should respect liteOnly option', async () => {
         const { workDir } = await createProject(model);
         runCli('generate --lite-only', workDir);

@@ -258,6 +258,10 @@ export class MySqlCrudDialect<Schema extends SchemaDef> extends LateralJoinDiale
         return sql`CAST(${expression} AS CHAR CHARACTER SET utf8mb4)` as unknown as T;
     }
 
+    override castJson<T extends Expression<any>>(expression: T): T {
+        return this.eb.cast(expression, 'json') as unknown as T;
+    }
+
     override trimTextQuotes<T extends Expression<string>>(expression: T): T {
         return sql`TRIM(BOTH ${sql.lit('"')} FROM ${expression})` as unknown as T;
     }
