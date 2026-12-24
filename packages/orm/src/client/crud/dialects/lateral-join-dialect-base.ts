@@ -63,10 +63,11 @@ export abstract class LateralJoinDialectBase<Schema extends SchemaDef> extends B
             (eb) => {
                 const relationSelectName = tmpAlias(`${resultName}$sub`);
                 const relationModelDef = requireModel(this.schema, relationModel);
+                const materializeFields = !this.canJoinWithoutNestedSelect(relationModelDef, payload);
 
                 let tbl: SelectQueryBuilder<any, any, any>;
 
-                if (this.canJoinWithoutNestedSelect(relationModelDef, payload)) {
+                if (!materializeFields) {
                     // build join directly
                     tbl = this.buildModelSelect(relationModel, relationSelectName, payload, false);
 
@@ -112,6 +113,7 @@ export abstract class LateralJoinDialectBase<Schema extends SchemaDef> extends B
                     tbl,
                     payload,
                     resultName,
+                    materializeFields,
                 );
 
                 // add nested joins for each relation
@@ -165,6 +167,7 @@ export abstract class LateralJoinDialectBase<Schema extends SchemaDef> extends B
         qb: SelectQueryBuilder<any, any, any>,
         payload: true | FindArgs<Schema, GetModels<Schema>, any, true>,
         parentResultName: string,
+        materializeFields: boolean,
     ) {
         qb = qb.select((eb) => {
             const objArgs = this.buildRelationObjectArgs(
@@ -173,6 +176,7 @@ export abstract class LateralJoinDialectBase<Schema extends SchemaDef> extends B
                 eb,
                 payload,
                 parentResultName,
+                materializeFields,
             );
 
             if (relationFieldDef.array) {
@@ -236,8 +240,11 @@ export abstract class LateralJoinDialectBase<Schema extends SchemaDef> extends B
         eb: ExpressionBuilder<any, any>,
         payload: true | FindArgs<Schema, GetModels<Schema>, any, true>,
         parentResultName: string,
+        materializeFields: boolean,
     ) {
         const relationModelDef = requireModel(this.schema, relationModel);
+        const relationFieldRef = (field: string) =>
+            this.jsonFieldRef(relationModel, field, relationModelAlias, { enumNamesMaterialized: materializeFields });
         const objArgs: Record<string, Expression<unknown>> = {};
 
         const descendantModels = getDelegateDescendantModels(this.schema, relationModel);
@@ -265,7 +272,7 @@ export abstract class LateralJoinDialectBase<Schema extends SchemaDef> extends B
                     .filter(([, value]) => !(value.computed && value.params))
                     .filter(([name]) => !this.shouldOmitField(omit, relationModel, name))
                     .map(([field]) => ({
-                        [field]: this.fieldRef(relationModel, field, relationModelAlias, false),
+                        [field]: relationFieldRef(field),
                     })),
             );
         } else if (payload.select) {
@@ -293,7 +300,7 @@ export abstract class LateralJoinDialectBase<Schema extends SchemaDef> extends B
                                     // query-time args (correlates to the relation's real columns)
                                     this.fieldRef(relationModel, field, relationModelAlias, true, (value as any).args)
                                   : // reference a plain field
-                                    this.fieldRef(relationModel, field, relationModelAlias, false);
+                                    relationFieldRef(field);
                             return { [field]: fieldValue };
                         }
                     }),
