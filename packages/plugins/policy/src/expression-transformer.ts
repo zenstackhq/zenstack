@@ -359,15 +359,34 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
             }
         }
 
+        if (op === '==' || op === '!=') {
+            const idFields = this.getComparedIdFields(left, leftContext, right, rightContext);
+            if (idFields && idFields.length > 1) {
+                // relations with a compound id are equal when all their id fields are equal
+                const equal = conjunction(
+                    this.dialect,
+                    idFields.map((idField) =>
+                        this.transformComparison(
+                            this.appendIdOrForeignKey(left, idField, leftContext),
+                            leftContext,
+                            '==',
+                            this.appendIdOrForeignKey(right, idField, rightContext),
+                            rightContext,
+                        ),
+                    ),
+                );
+                return op === '==' ? equal : logicalNot(this.dialect, equal);
+            }
+        }
+
         // Enums are compared by member names, like in ORM filters and validation: values carry names, and
         // enum fields read from tables are converted to names (see `buildFieldRef`). The ORM turns the
         // common shapes back into comparisons of database values so that they stay index-friendly.
         const normalizedLeft = this.normalizeBinaryOperand(left, leftContext);
         const normalizedRight = this.normalizeBinaryOperand(right, rightContext);
-        // compound operands are parenthesized, for every kind of comparison below
-        const leftNode = this.parenthesizeOperand(this.transform(normalizedLeft, leftContext));
 
         if (op === 'in') {
+            const leftNode = this.parenthesizeOperand(this.transform(normalizedLeft, leftContext));
             if (this.isNullNode(leftNode) || ExpressionUtils.isNull(right)) {
                 // a null value is in no list, and a list from an omitted optional argument of a
                 // function implemented in ZModel has no items
@@ -428,14 +447,26 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
             }
         }
 
-        const rightNode = this.parenthesizeOperand(this.transform(normalizedRight, rightContext));
+        return this.transformComparison(normalizedLeft, leftContext, op, normalizedRight, rightContext);
+    }
+
+    // compiles a comparison (`==`, `!=`, `>`, etc.) of two normalized operands, each in its own context
+    private transformComparison(
+        left: Expression,
+        leftContext: ExpressionTransformerContext,
+        op: BinaryOperator,
+        right: Expression,
+        rightContext: ExpressionTransformerContext,
+    ): OperationNode {
+        const leftNode = this.parenthesizeOperand(this.transform(left, leftContext));
+        const rightNode = this.parenthesizeOperand(this.transform(right, rightContext));
         if (this.isNullNode(rightNode)) {
-            return this.transformNullCheck(leftNode, expr.op);
+            return this.transformNullCheck(leftNode, op);
         } else if (this.isNullNode(leftNode)) {
-            return this.transformNullCheck(rightNode, expr.op);
+            return this.transformNullCheck(rightNode, op);
         } else {
-            const leftFieldDef = this.getFieldDefFromFieldRef(normalizedLeft, leftContext);
-            const rightFieldDef = this.getFieldDefFromFieldRef(normalizedRight, rightContext);
+            const leftFieldDef = this.getFieldDefFromFieldRef(left, leftContext);
+            const rightFieldDef = this.getFieldDefFromFieldRef(right, rightContext);
             // Map ZModel operator to SQL operator string
             const sqlOp = op === '==' ? '=' : op;
             return this.dialect
@@ -484,11 +515,26 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
         return expr.kind === 'array' && expr.items.every((item) => item.kind === 'literal' || item.kind === 'enum');
     }
 
+    // the id fields to compare when both operands are relations, undefined otherwise
+    private getComparedIdFields(
+        left: Expression,
+        leftContext: ExpressionTransformerContext,
+        right: Expression,
+        rightContext: ExpressionTransformerContext,
+    ) {
+        const leftDef = this.getFieldDefFromFieldRef(left, leftContext);
+        const rightDef = this.getFieldDefFromFieldRef(right, rightContext);
+        return leftDef?.relation && rightDef?.relation
+            ? QueryUtils.requireIdFields(this.schema, leftDef.type)
+            : undefined;
+    }
+
     private normalizeBinaryOperand(expr: Expression, context: ExpressionTransformerContext) {
         // If relation fields are used directly in a comparison, normalize both sides to the
-        // first id field (used for multiple). This applies whether the relation is SQL-backed
-        // or carried as an auth/binding value object through a collection predicate, so a
-        // comparison like `relation == binding.relation` reduces to `relation.id == binding.relation.id`.
+        // first id field. This applies whether the relation is SQL-backed or carried as an
+        // auth/binding value object through a collection predicate, so a comparison like
+        // `relation == binding.relation` reduces to `relation.id == binding.relation.id`.
+        // Equality of two relations with a compound id is handled in `_binary`.
         const relDef = this.getFieldDefFromFieldRef(expr, context);
         if (!relDef?.relation) {
             return expr;
