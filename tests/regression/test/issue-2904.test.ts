@@ -123,6 +123,13 @@ model Post {
         await expect(
             db.post.update({
                 where: { id: post.id },
+                data: { author: { update: { name: 'z' }, disconnect: false } },
+                include: { author: true },
+            }),
+        ).resolves.toMatchObject({ authorId: user.id, author: { name: 'z' } });
+        await expect(
+            db.post.update({
+                where: { id: post.id },
                 data: { author: { update: { name: 'y' }, disconnect: true } },
             }),
         ).toBeRejectedByValidation(['needs an author']);
@@ -145,6 +152,27 @@ model Item {
         });
         await expect(db.item.update({ where: { id: item.id }, data: { amount: -1 } })).toBeRejectedByValidation([
             'amount must be positive',
+        ]);
+    });
+
+    it('reads a field the update leaves out through this the same as a bare field', async () => {
+        const db = await createTestClient(`
+model Range {
+    id  Int @id @default(autoincrement())
+    min Int
+    max Int
+
+    @@validate(this.min <= this.max, 'min must not exceed max')
+}
+`);
+        const range = await db.range.create({ data: { min: 0, max: 10 } });
+
+        await expect(db.range.update({ where: { id: range.id }, data: { min: 1 } })).resolves.toMatchObject({
+            min: 1,
+            max: 10,
+        });
+        await expect(db.range.update({ where: { id: range.id }, data: { min: 5, max: 2 } })).toBeRejectedByValidation([
+            'min must not exceed max',
         ]);
     });
 });

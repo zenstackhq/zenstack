@@ -444,10 +444,15 @@ function partialTriggers(
 
 /**
  * Tells whether a relation payload can change the foreign keys of its relation. Every nested
- * operation can, except `update`, which writes to the related row only.
+ * operation can, except `update`, which writes to the related row only, and an operation whose
+ * value is `undefined` or `false` (such as `disconnect: false`), which the ORM ignores.
  */
 function relationChangesForeignKey(payload: unknown) {
-    return typeof payload === 'object' && payload !== null && Object.keys(payload).some((op) => op !== 'update');
+    return (
+        typeof payload === 'object' &&
+        payload !== null &&
+        Object.entries(payload).some(([op, value]) => op !== 'update' && value !== undefined && value !== false)
+    );
 }
 
 /**
@@ -603,8 +608,19 @@ function evalBinary(data: any, expr: BinaryExpression) {
 }
 
 function evalMember(data: any, expr: MemberExpression) {
-    let result: any = evalExpression(data, expr.receiver);
-    for (const member of expr.members) {
+    let members = expr.members;
+    let result: any;
+    if (expr.receiver.kind === 'this' && members.length > 0) {
+        // `this.field` reads `field` like a bare field reference: a field left out of the data is ABSENT
+        result = evalField(data, ExpressionUtils.field(members[0]!));
+        if (result === ABSENT) {
+            return ABSENT;
+        }
+        members = members.slice(1);
+    } else {
+        result = evalExpression(data, expr.receiver);
+    }
+    for (const member of members) {
         if (!result || typeof result !== 'object') {
             return undefined;
         }
