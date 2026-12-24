@@ -10,7 +10,7 @@ import {
     type GetTypeDefs,
     type SchemaDef,
 } from '@zenstackhq/schema';
-import Decimal from 'decimal.js';
+import { Decimal } from 'decimal.js';
 import z from 'zod';
 import { SchemaFactoryError } from './error';
 import type {
