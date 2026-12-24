@@ -1,5 +1,5 @@
 import type { ClientContract } from '@zenstackhq/orm';
-import { createTestClient } from '@zenstackhq/testtools';
+import { createTestClient, getTestDbProvider } from '@zenstackhq/testtools';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { schema } from '../schemas/basic';
 import { createPosts, createUser } from './utils';
@@ -259,6 +259,67 @@ describe('Client find tests ', () => {
                 orderBy: { id: 'asc' },
             }),
         ).resolves.toEqual([user1, user2]);
+    });
+
+    it('respects the cursor within a group of tied sort keys in both directions', async () => {
+        const first = await createUser(client, 'a@test.com', { id: '1' });
+        const middle = await createUser(client, 'b@test.com', { id: '2' });
+        const last = await createUser(client, 'c@test.com', { id: '3' });
+        const cursor = { id: middle.id };
+        const orderBy = [{ role: 'desc' }, { id: 'asc' }] as const;
+
+        await expect(client.user.findMany({ cursor, orderBy: [...orderBy] })).resolves.toEqual([middle, last]);
+        await expect(client.user.findMany({ cursor, orderBy: [...orderBy], skip: 1 })).resolves.toEqual([last]);
+        await expect(client.user.findMany({ cursor, orderBy: [...orderBy], skip: 1, take: -1 })).resolves.toEqual([
+            first,
+        ]);
+    });
+
+    it('keeps nullable cursor keys in the database sort order', async () => {
+        const a = await createUser(client, 'a@test.com', { id: '1', age: null });
+        const b = await createUser(client, 'b@test.com', { id: '2', age: 10 });
+        const orderBy = [{ role: 'asc' }, { age: 'asc' }] as const;
+        const [first, last] = getTestDbProvider() === 'postgresql' ? [b, a] : [a, b];
+        await expect(client.user.findMany({ cursor: { id: first.id }, orderBy: [...orderBy] })).resolves.toEqual([
+            first,
+            last,
+        ]);
+        await expect(client.user.findMany({ cursor: { id: last.id }, orderBy: [...orderBy] })).resolves.toEqual([last]);
+        await expect(client.user.findMany({ cursor: { id: 'missing' }, orderBy: [...orderBy] })).resolves.toEqual([]);
+    });
+
+    it('reverses explicit null placement with the cursor direction', async () => {
+        const a = await createUser(client, 'a@test.com', { id: '1', age: null });
+        const b = await createUser(client, 'b@test.com', { id: '2', age: 10 });
+        const c = await createUser(client, 'c@test.com', { id: '3', age: 20 });
+        for (const nulls of ['first', 'last'] as const) {
+            const orderBy = [{ age: { sort: 'asc' as const, nulls } }, { id: 'asc' as const }];
+            const expected = nulls === 'first' ? [a, b, c] : [b, c, a];
+            await expect(client.user.findMany({ orderBy, cursor: { id: expected[0]!.id } })).resolves.toEqual(expected);
+            await expect(client.user.findMany({ orderBy, cursor: { id: expected[2]!.id }, take: -3 })).resolves.toEqual(
+                expected,
+            );
+        }
+    });
+
+    it('ignores undefined order keys when deciding which cursor key is inclusive', async () => {
+        const first = await createUser(client, 'a@test.com', { id: '1' });
+        const last = await createUser(client, 'b@test.com', { id: '2' });
+        const cursor = { id: last.id };
+        await expect(client.user.findMany({ cursor, orderBy: [{ id: 'desc' }, { age: undefined }] })).resolves.toEqual([
+            last,
+            first,
+        ]);
+        await expect(client.user.findMany({ cursor, orderBy: { age: undefined } })).resolves.toEqual([last]);
+    });
+
+    it('applies default key ordering before limiting a cursor with no effective sort', async () => {
+        const last = await createUser(client, 'b@test.com', { id: '2' });
+        const first = await createUser(client, 'a@test.com', { id: '1' });
+        await expect(
+            client.user.findMany({ cursor: { id: first.id }, orderBy: { age: undefined }, take: 1 }),
+        ).resolves.toEqual([first]);
+        await expect(client.user.findMany({ cursor: { id: last.id }, take: -1 })).resolves.toEqual([last]);
     });
 
     it('works with distinct', async () => {
