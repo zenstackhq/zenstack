@@ -279,6 +279,47 @@ model Foo {
         await expect(db.$setAuth({ profiles: [{ age: 15 }, { age: 20 }] }).foo.findFirst()).toResolveTruthy();
     });
 
+    it('uses iterator binding inside collection predicate for auth type', async () => {
+        const db = await createPolicyTestClient(
+            `
+type User {
+    profiles Profile[]
+    account  Account
+}
+
+type Account {
+    roles Role[]
+}
+
+type Profile {
+    age Int
+}
+
+type Role {
+    name String
+}
+
+model Foo {
+    id Int @id
+    requiredAge Int
+    @@allow('read', auth().profiles?[p, p.age >= this.requiredAge])
+    @@allow('update', auth().account.roles?[r, r.name == 'admin'])
+}
+`,
+        );
+
+        await db.$unuseAll().foo.create({ data: { id: 1, requiredAge: 18 } });
+
+        await expect(db.$setAuth({ profiles: [{ age: 15 }] }).foo.findFirst()).toResolveNull();
+        await expect(db.$setAuth({ profiles: [{ age: 15 }, { age: 20 }] }).foo.findFirst()).toResolveTruthy();
+
+        const update = (auth: any) => db.$setAuth(auth).foo.updateMany({ data: { requiredAge: 21 } });
+        await expect(update({ account: { roles: [{ name: 'member' }] } })).resolves.toEqual({ count: 0 });
+        await expect(update({ account: { roles: [{ name: 'member' }, { name: 'admin' }] } })).resolves.toEqual({
+            count: 1,
+        });
+    });
+
     it('works with shallow auth model collection predicates involving fields - every', async () => {
         const db = await createPolicyTestClient(
             `

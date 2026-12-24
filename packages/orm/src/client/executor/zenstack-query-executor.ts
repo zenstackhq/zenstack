@@ -21,6 +21,7 @@ import {
     ValueNode,
     ValuesNode,
     WhereNode,
+    type AbortableOperationOptions,
     type ConnectionProvider,
     type DatabaseConnection,
     type DialectAdapter,
@@ -72,6 +73,105 @@ type CallAfterMutationHooksArgs = {
 
 const DEFAULT_MAX_SLOW_RECORDS = 100;
 
+/**
+ * The connection provider of the client passed to `onKyselyQuery` hooks. It makes that client run
+ * its queries on the connection the hooked query is already holding.
+ *
+ * Why: a hook runs while the hooked query holds a connection. If the hook awaited a query that asked
+ * for a connection in the usual way, that query could end up waiting for the very connection the
+ * hooked query holds: always inside a transaction, and outside one whenever the pool has no other
+ * free connection (e.g. SQLite). The hooked query would then never finish.
+ *
+ * How it behaves:
+ * - While the hooked query is running, queries and transactions started through the hook's client
+ *   run on the held connection, one after another, in the order they were started.
+ * - The hooked query releases the connection only after all of them have finished, including those
+ *   the hook did not await. Otherwise such a query could still be running on the connection after
+ *   it has gone back to the pool and been given to another request.
+ * - If the hooked query runs in a transaction, the hook's client belongs to that transaction. It is
+ *   marked as a transaction client, and once the transaction has ended its queries fail with
+ *   "Transaction has already ended" instead of running outside the transaction.
+ * - If the hooked query does not run in a transaction, the hook's client gets connections from
+ *   the pool after the hooked query has released the connection, like any other client.
+ *
+ * Each hook of a query gets its own client and its own provider on the same connection. A hook may
+ * call `proceed` while a transaction it started through its client is still open, i.e. from inside
+ * the `$transaction` callback. That transaction waits for `proceed`, and `proceed` runs the remaining
+ * hooks. If those hooks shared the first hook's client, their queries would wait for that transaction
+ * to finish, and neither side could continue. For the same reason, `proceed` runs the hooked
+ * statement directly on the connection, without waiting in line.
+ *
+ * Limitations:
+ * - A hook must not use its client inside the callback of a `$transaction` (or `$qb.connection()`)
+ *   that it started through that same client. The query would wait for the transaction to finish,
+ *   while the transaction waits for the query. Use the transaction client passed to the callback.
+ * - If a hook starts a query without awaiting it and then calls `proceed`, the hooked statement and
+ *   the remaining hooks' queries can run on the connection at the same time as that query.
+ */
+class HeldConnectionProvider implements ConnectionProvider {
+    private released = false;
+    // resolves when all queries and transactions started through this provider so far have finished;
+    // never rejects
+    private queue: Promise<unknown> = Promise.resolve();
+
+    constructor(
+        private readonly connection: DatabaseConnection,
+        private readonly fallback: ConnectionProvider,
+        // set when the held connection is in a transaction: returns whether the given connection is
+        // still in that same transaction
+        private readonly isInHeldTransaction: ((connection: DatabaseConnection) => boolean) | undefined,
+    ) {}
+
+    /**
+     * Waits until every query and transaction started through this provider has finished, then
+     * stops providing the held connection.
+     */
+    async release() {
+        // new queries can be started while we wait, so wait again until none were added
+        let pending: Promise<unknown>;
+        do {
+            pending = this.queue;
+            await pending;
+        } while (pending !== this.queue);
+        this.released = true;
+    }
+
+    async provideConnection<T>(
+        consumer: (connection: DatabaseConnection) => Promise<T>,
+        options?: AbortableOperationOptions,
+    ): Promise<T> {
+        const isInHeldTransaction = this.isInHeldTransaction;
+        if (!this.released) {
+            const result = this.queue.then(() => {
+                // the transaction may have ended while this query was waiting in line, if the code
+                // that started the hooked query did not await it
+                if (isInHeldTransaction && !isInHeldTransaction(this.connection)) {
+                    throw new Error('Transaction has already ended');
+                }
+                return consumer(this.connection);
+            });
+            const ignore = () => {};
+            this.queue = result.then(ignore, ignore);
+            return result;
+        }
+        if (!isInHeldTransaction) {
+            return this.fallback.provideConnection(consumer, options);
+        }
+        // Check before asking the fallback: if the transaction has ended, the fallback may have to wait
+        // for a connection, and whoever holds that connection may be waiting for this query.
+        if (!isInHeldTransaction(this.connection)) {
+            throw new Error('Transaction has already ended');
+        }
+        return this.fallback.provideConnection((connection) => {
+            // the fallback may provide a connection that is not, or no longer, in the transaction
+            if (!isInHeldTransaction(connection)) {
+                throw new Error('Transaction has already ended');
+            }
+            return consumer(connection);
+        }, options);
+    }
+}
+
 export class ZenStackQueryExecutor extends DefaultQueryExecutor {
     // #region constructor, fields and props
 
@@ -96,8 +196,9 @@ export class ZenStackQueryExecutor extends DefaultQueryExecutor {
         // otherwise every derived executor rebuilds whole-schema state. See issue #2773.
         this.nameMapper =
             nameMapper ??
-            (client.$schema.provider.type === 'postgresql' || // postgres queries need to be schema-qualified
-            schemaHasMappedNames(client.$schema)
+            // postgres queries need to be schema-qualified; mapped names need mapping. The enum conversions
+            // made by `BaseCrudDialect.buildEnumName` rely on these conditions too.
+            (client.$schema.provider.type === 'postgresql' || schemaHasMappedNames(client.$schema)
                 ? new QueryNameMapper(client.$contract)
                 : undefined);
 
@@ -110,6 +211,22 @@ export class ZenStackQueryExecutor extends DefaultQueryExecutor {
      */
     getNameMapper() {
         return this.nameMapper;
+    }
+
+    /**
+     * Whether this executor skips entity mutation hooks, as the executor of the client given to those
+     * hooks does. Clients derived from such a client keep skipping them.
+     */
+    get mutationHooksSuppressed() {
+        return this.suppressMutationHooks;
+    }
+
+    /**
+     * Binds this executor to the client proxy its client's constructor returns. The constructor
+     * creates the executor before the proxy exists, so it can only pass the raw client.
+     */
+    bindClient(client: ClientImpl) {
+        this.client = client;
     }
 
     private get kysely() {
@@ -202,7 +319,7 @@ export class ZenStackQueryExecutor extends DefaultQueryExecutor {
         parameters: readonly unknown[] | undefined,
         queryId: QueryId,
     ) {
-        let proceed = (q: RootOperationNode) => this.proceedQuery(connection, q, parameters, queryId);
+        const proceed = (q: RootOperationNode) => this.proceedQuery(connection, q, parameters, queryId);
 
         const hooks: OnKyselyQueryCallback<SchemaDef>[] = [];
         // tsc perf
@@ -212,23 +329,78 @@ export class ZenStackQueryExecutor extends DefaultQueryExecutor {
             }
         }
 
-        for (const hook of hooks) {
-            const _proceed = proceed;
-            proceed = async (query: RootOperationNode) => {
-                const _p = (q: RootOperationNode) => _proceed(q);
-                const hookResult = await hook!({
-                    client: this.client.$contract,
-                    schema: this.client.$schema,
-                    query,
-                    proceed: _p,
-                });
-                return hookResult;
-            };
+        if (hooks.length === 0) {
+            return proceed(queryNode);
         }
 
-        const result = await proceed(queryNode);
+        // the transaction this query was started in, if any
+        const queryTransaction = this.driver.getTransactionToken(connection);
 
-        return result;
+        // Calls the hook at `index`, giving it a client that runs on the connection this query holds.
+        // Each hook gets its own client and provider, see `HeldConnectionProvider` for why.
+        const callHook = async (
+            index: number,
+            query: RootOperationNode,
+            fallback: ConnectionProvider,
+        ): Promise<any> => {
+            // the transaction the connection is in right now; it can be one that an outer hook started
+            // around its `proceed` call
+            const transaction = this.driver.getTransactionToken(connection);
+            if (queryTransaction && transaction !== queryTransaction) {
+                // The query was started in a transaction that has ended since, because the code that
+                // started the query did not await it. The connection may be back in the pool, or in
+                // another transaction by now: neither the remaining hooks nor the statement may use it.
+                throw new Error('Transaction has already ended');
+            }
+            if (index < 0) {
+                return proceed(query);
+            }
+            const heldConnection = new HeldConnectionProvider(
+                connection,
+                fallback,
+                transaction && ((c) => c === connection && this.driver.getTransactionToken(c) === transaction),
+            );
+            try {
+                return await hooks[index]!({
+                    client: this.createHookClient(heldConnection, transaction !== undefined),
+                    schema: this.client.$schema,
+                    query,
+                    // the next hook's provider falls back to this hook's provider
+                    proceed: (q: RootOperationNode) => callHook(index - 1, q, heldConnection),
+                });
+            } finally {
+                await heldConnection.release();
+            }
+        };
+
+        // the last plugin's hook is the outermost
+        return callHook(hooks.length - 1, queryNode, this.connectionProvider);
+    }
+
+    /**
+     * Whether this executor runs on a connection it was handed rather than one from the pool, so
+     * clients derived from its client must get their connection through it too.
+     */
+    get holdsConnection(): boolean {
+        const provider = this.connectionProvider;
+        return (
+            provider instanceof HeldConnectionProvider ||
+            // the executor of a client derived from such a client gets its connection through its base's
+            (provider instanceof ZenStackQueryExecutor && provider.holdsConnection)
+        );
+    }
+
+    /**
+     * Makes the client given to `onKyselyQuery` hooks: this executor's client, with its plugins and
+     * auth, but running on the given held connection.
+     */
+    private createHookClient(heldConnection: HeldConnectionProvider, inTx: boolean) {
+        const hookExecutor = this.withConnectionProvider(heldConnection);
+        if (inTx) {
+            // in sync with the in-transaction status so a `$transaction` in a hook doesn't start a nested one
+            hookExecutor.client.forceTransaction();
+        }
+        return hookExecutor.client.$contract;
     }
 
     private async proceedQuery(

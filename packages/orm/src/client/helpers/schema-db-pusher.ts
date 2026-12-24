@@ -12,7 +12,7 @@ import { CreateTableBuilder, sql, type ColumnDataType, type OnModifyForeignActio
 import toposort from 'toposort';
 import { match } from 'ts-pattern';
 import type { ToKysely } from '../query-builder';
-import { isUnsupportedField, requireModel } from '../query-utils';
+import { getEnumValueMappings, isEnum, isUnsupportedField, requireModel } from '../query-utils';
 
 /**
  * This class is for testing purposes only. It should never be used in production.
@@ -259,6 +259,13 @@ export class SchemaDbPusher<Schema extends SchemaDef> {
                     ) {
                         const defaultValue = new Date(fieldDef.default).toISOString().replace('Z', '+00:00');
                         col = col.defaultTo(defaultValue);
+                    } else if (isEnum(this.schema, fieldDef.type)) {
+                        // the column holds the members' `@map`-ed values, not their names
+                        const { toDbValue } = getEnumValueMappings(this.schema, fieldDef.type);
+                        const toDb = (v: unknown) => (typeof v === 'string' ? (toDbValue[v] ?? v) : v);
+                        col = col.defaultTo(
+                            Array.isArray(fieldDef.default) ? fieldDef.default.map(toDb) : toDb(fieldDef.default),
+                        );
                     } else {
                         col = col.defaultTo(fieldDef.default);
                     }
@@ -294,7 +301,9 @@ export class SchemaDbPusher<Schema extends SchemaDef> {
     private mapFieldType(fieldDef: FieldDef) {
         if (this.schema.enums?.[fieldDef.type]) {
             if (this.schema.provider.type === 'postgresql') {
-                return sql.ref(fieldDef.type);
+                // the enum's type is created under its mapped name (see `push`)
+                const typeRef = sql.ref(this.getEnumName(this.schema.enums[fieldDef.type]!));
+                return fieldDef.array ? sql`${typeRef}[]` : typeRef;
             } else if (this.schema.provider.type === 'mysql') {
                 // MySQL requires inline ENUM definition
                 const enumDef = this.schema.enums[fieldDef.type]!;
