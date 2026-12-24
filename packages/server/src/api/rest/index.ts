@@ -2259,6 +2259,7 @@ export class RestApiHandler<Schema extends SchemaDef = SchemaDef> implements Api
         for (const [key, value] of Object.entries(query ?? {})) {
             if (
                 key.startsWith('filter[') ||
+                key === 'sort' ||
                 key.startsWith('sort[') ||
                 key === 'include' ||
                 key.startsWith('include[') ||
