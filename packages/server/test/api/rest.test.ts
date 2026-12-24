@@ -1409,6 +1409,20 @@ describe('REST server tests', () => {
                     });
                 });
 
+                it('links to offset zero as the last page of an empty result', async () => {
+                    const r = await handler({
+                        method: 'get',
+                        path: '/user',
+                        client,
+                    });
+                    expect(r.body.meta.total).toBe(0);
+                    expect(r.body.links).toMatchObject({
+                        last: 'http://localhost/api/user?page%5Boffset%5D=0',
+                        prev: null,
+                        next: null,
+                    });
+                });
+
                 it('related data pagination', async () => {
                     await client.user.create({
                         data: {
