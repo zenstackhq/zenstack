@@ -21,6 +21,7 @@ import type {
     DateTimeFilter,
     FindArgs,
     OrderBy,
+    NullsOrder,
     SortOrder,
     StringFilter,
 } from '../../crud-types';
@@ -322,7 +323,9 @@ export abstract class BaseCrudDialect<Schema extends SchemaDef> {
     ) {
         const _orderBy = orderBy ?? makeDefaultOrderBy(this.schema, model);
 
-        const orderByItems = ensureArray(_orderBy).flatMap((obj) => Object.entries<SortOrder>(obj));
+        const orderByItems = ensureArray(_orderBy).flatMap((obj) =>
+            Object.entries<SortOrder | { sort: SortOrder; nulls?: NullsOrder }>(obj),
+        );
 
         const subQueryAlias = `${model}$cursor$sub`;
         const cursorFilter = this.buildFilter(model, subQueryAlias, cursor);
@@ -336,7 +339,9 @@ export abstract class BaseCrudDialect<Schema extends SchemaDef> {
             for (let j = 0; j <= i; j++) {
                 const [field, order] = orderByItems[j]!;
                 // A tie on a prefix must be decided by the next key. Only the full tuple includes the cursor.
-                const ascending = (order === 'asc') !== negateOrderBy;
+                const sort = typeof order === 'string' ? order : order.sort;
+                const nulls = typeof order === 'object' ? order.nulls : undefined;
+                const ascending = this.negateSort(sort, negateOrderBy) === 'asc';
                 const inclusive = i === orderByItems.length - 1;
                 const op = j < i ? '=' : ascending ? (inclusive ? '>=' : '>') : inclusive ? '<=' : '<';
                 // Fields inherited from a delegate base live on the base table, which is
@@ -362,7 +367,9 @@ export abstract class BaseCrudDialect<Schema extends SchemaDef> {
                 }
                 if (j === i) {
                     // PostgreSQL sorts NULL high, SQLite and MySQL sort it low.
-                    const nullsFirst = ascending !== (this.provider === 'postgresql');
+                    const nullsFirst = nulls
+                        ? this.negateNulls(nulls, negateOrderBy) === 'first'
+                        : ascending !== (this.provider === 'postgresql');
                     alternatives.push(
                         nullsFirst
                             ? this.eb.and([this.eb(value, 'is not', null), cursorNull])
@@ -1358,7 +1365,7 @@ export abstract class BaseCrudDialect<Schema extends SchemaDef> {
         if (typeof value === 'object' && 'sort' in value && (value.sort === 'asc' || value.sort === 'desc')) {
             const sort = this.negateSort(value.sort, negated);
             if (value.nulls === 'first' || value.nulls === 'last') {
-                return this.buildOrderByField(query, fieldRef, sort, value.nulls);
+                return this.buildOrderByField(query, fieldRef, sort, this.negateNulls(value.nulls, negated));
             } else {
                 return query.orderBy(fieldRef, sort);
             }
@@ -1700,6 +1707,10 @@ export abstract class BaseCrudDialect<Schema extends SchemaDef> {
     // #endregion
 
     // #region utils
+
+    private negateNulls(nulls: NullsOrder, negated: boolean): NullsOrder {
+        return negated ? (nulls === 'first' ? 'last' : 'first') : nulls;
+    }
 
     protected negateSort(sort: SortOrder, negated: boolean) {
         return negated ? (sort === 'asc' ? 'desc' : 'asc') : sort;

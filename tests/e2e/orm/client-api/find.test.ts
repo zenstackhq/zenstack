@@ -288,6 +288,20 @@ describe('Client find tests ', () => {
         await expect(client.user.findMany({ cursor: { id: 'missing' }, orderBy: [...orderBy] })).resolves.toEqual([]);
     });
 
+    it('reverses explicit null placement with the cursor direction', async () => {
+        const a = await createUser(client, 'a@test.com', { id: '1', age: null });
+        const b = await createUser(client, 'b@test.com', { id: '2', age: 10 });
+        const c = await createUser(client, 'c@test.com', { id: '3', age: 20 });
+        for (const nulls of ['first', 'last'] as const) {
+            const orderBy = [{ age: { sort: 'asc' as const, nulls } }, { id: 'asc' as const }];
+            const expected = nulls === 'first' ? [a, b, c] : [b, c, a];
+            await expect(client.user.findMany({ orderBy, cursor: { id: expected[0]!.id } })).resolves.toEqual(expected);
+            await expect(client.user.findMany({ orderBy, cursor: { id: expected[2]!.id }, take: -3 })).resolves.toEqual(
+                expected,
+            );
+        }
+    });
+
     it('works with distinct', async () => {
         if (['sqlite', 'mysql'].includes(client.$schema.provider.type)) {
             await expect(client.user.findMany({ distinct: ['role'] } as any)).rejects.toThrow('not supported');
