@@ -168,6 +168,83 @@ describe('Policy post-update tests', () => {
         await expect(db.foo.findUnique({ where: { id: 2 } })).resolves.toMatchObject({ x: 3 });
     });
 
+    it('checks every row of an update that is too large for one statement', async () => {
+        // 41 snapshot fields for 2,000 rows are 82,000 parameters, PostgreSQL accepts 65,535
+        const fields = Array.from({ length: 40 }, (_, i) => `f${i}`);
+        const db = await createPolicyTestClient(
+            `
+            model Foo {
+                id Int @id
+                x  Int
+                ${fields.map((f) => `${f} Int @default(0)`).join('\n')}
+                @@allow('all', true)
+                @@allow('post-update', x != before().x && ${fields.map((f) => `${f} == before().${f}`).join(' && ')})
+            }
+            `,
+        );
+        const ids = Array.from({ length: 2000 }, (_, i) => i + 1);
+        for (let i = 0; i < ids.length; i += 500) {
+            await db.$unuseAll().foo.createMany({ data: ids.slice(i, i + 500).map((id) => ({ id, x: id })) });
+        }
+
+        // only the last row keeps its value
+        await expect(db.foo.updateMany({ data: { x: 2000 } })).toBeRejectedByPolicy();
+        await expect(db.foo.count({ where: { x: 2000 } })).resolves.toBe(1);
+
+        await expect(db.foo.updateMany({ data: { x: 0 } })).resolves.toMatchObject({ count: 2000 });
+    });
+
+    it('leaves room for the parameters of the policy in a large update', async () => {
+        const fields = Array.from({ length: 40 }, (_, i) => `f${i}`);
+        const db = await createPolicyTestClient(
+            `
+            type Auth {
+                id   Int
+                tags String[]
+                @@auth
+            }
+
+            model Foo {
+                id  Int @id
+                x   Int
+                tag String
+                ${fields.map((f) => `${f} Int @default(0)`).join('\n')}
+                @@allow('all', true)
+                @@allow('post-update', tag in auth().tags && x != before().x && ${fields.map((f) => `${f} == before().${f}`).join(' && ')})
+            }
+            `,
+        );
+        const ids = Array.from({ length: 600 }, (_, i) => i + 1);
+        await db.$unuseAll().foo.createMany({ data: ids.map((id) => ({ id, x: id, tag: 't1' })) });
+
+        // 500 rows with 42 parameters each and 12,000 tags are 33,000 parameters, SQLite accepts 32,766
+        const tags = Array.from({ length: 12000 }, (_, i) => `t${i}`);
+        await expect(db.$setAuth({ id: 1, tags }).foo.updateMany({ data: { x: 0 } })).resolves.toMatchObject({
+            count: 600,
+        });
+        await expect(
+            db.$setAuth({ id: 1, tags: tags.slice(2) }).foo.updateMany({ data: { x: 1 } }),
+        ).toBeRejectedByPolicy();
+    });
+
+    it('checks an update of many rows without before()', async () => {
+        const db = await createPolicyTestClient(
+            `
+            model Foo {
+                id Int @id
+                x  Int
+                @@allow('all', true)
+                @@deny('post-update', x > 1)
+            }
+            `,
+        );
+        const ids = Array.from({ length: 12000 }, (_, i) => i + 1);
+        await db.$unuseAll().foo.createMany({ data: ids.map((id) => ({ id, x: 0 })) });
+
+        await expect(db.foo.updateMany({ data: { x: 2 } })).toBeRejectedByPolicy();
+        await expect(db.foo.updateMany({ data: { x: 1 } })).resolves.toMatchObject({ count: 12000 });
+    });
+
     it('rejects accessing relation fields from before', async () => {
         await expect(
             createPolicyTestClient(

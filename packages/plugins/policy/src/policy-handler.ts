@@ -14,6 +14,7 @@ import {
     AndNode,
     BinaryOperationNode,
     ColumnNode,
+    createQueryId,
     DefaultInsertValueNode,
     DeleteQueryNode,
     expressionBuilder,
@@ -69,6 +70,9 @@ export type CrudQueryNode = SelectQueryNode | InsertQueryNode | UpdateQueryNode 
 export type MutationQueryNode = InsertQueryNode | UpdateQueryNode | DeleteQueryNode;
 
 type FieldLevelPolicyOperations = Exclude<CRUD_EXT, 'create' | 'delete'>;
+
+// SQLite allows an expression depth of 1,000 in the post-update check statement
+const MAX_CHECK_ROWS = 500;
 
 export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransformer {
     private readonly dialect: BaseCrudDialect<Schema>;
@@ -379,6 +383,7 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
         updateResult: QueryResult<any>,
         proceed: ProceedKyselyQueryFunction,
     ) {
+        const idFields = QueryUtils.requireIdFields(this.client.$schema, model);
         let postUpdateRows: Record<string, unknown>[];
         if (this.dialect.supportsReturning) {
             // if dialect supports returning, use returned rows directly
@@ -388,18 +393,22 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
 
             invariant(beforeUpdateInfo, 'beforeUpdateInfo must be defined for dialects not supporting returning');
 
-            const idConditions = this.buildIdConditions(model, beforeUpdateInfo!.rows);
-            const idFields = QueryUtils.requireIdFields(this.client.$schema, model);
-            const postUpdateQuery: SelectQueryNode = {
-                kind: 'SelectQueryNode',
-                from: FromNode.create([TableNode.create(model)]),
-                where: WhereNode.create(idConditions),
-                selections: idFields.map((field) => SelectionNode.create(ColumnNode.create(field))),
-            };
-            const postUpdateQueryResult = await proceed(postUpdateQuery);
-            postUpdateRows = postUpdateQueryResult.rows;
+            postUpdateRows = [];
+            for (let i = 0; i < beforeUpdateInfo.rows.length; i += MAX_CHECK_ROWS) {
+                const idConditions = this.buildIdConditions(model, beforeUpdateInfo.rows.slice(i, i + MAX_CHECK_ROWS));
+                const postUpdateQuery: SelectQueryNode = {
+                    kind: 'SelectQueryNode',
+                    from: FromNode.create([TableNode.create(model)]),
+                    where: WhereNode.create(idConditions),
+                    selections: idFields.map((field) => SelectionNode.create(ColumnNode.create(field))),
+                };
+                const postUpdateQueryResult = await proceed(postUpdateQuery);
+                postUpdateRows = postUpdateRows.concat(postUpdateQueryResult.rows);
+            }
         }
 
+        // before-update rows in the order of `postUpdateRows`
+        const beforeUpdateRows: Record<string, unknown>[] = [];
         if (beforeUpdateInfo) {
             // verify if before-update rows and post-update rows still id-match
             if (beforeUpdateInfo.rows.length !== postUpdateRows.length) {
@@ -409,7 +418,6 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
                     'Before-update and after-update rows do not match. If you have post-update policies on a model, updating id fields is not supported.',
                 );
             }
-            const idFields = QueryUtils.requireIdFields(this.client.$schema, model);
             for (const postRow of postUpdateRows) {
                 const beforeRow = beforeUpdateInfo.rows.find((r) => idFields.every((f) => r[f] === postRow[f]));
                 if (!beforeRow) {
@@ -419,40 +427,76 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
                         'Before-update and after-update rows do not match. If you have post-update policies on a model, updating id fields is not supported.',
                     );
                 }
+                beforeUpdateRows.push(beforeRow);
             }
         }
 
+        const beforeUpdateFields = beforeUpdateInfo?.fields;
+        const parametersPerRow = idFields.length + (beforeUpdateFields?.length ?? 0);
+        const postUpdateFilter = this.buildPolicyFilter(model, undefined, 'post-update');
+        const batchSize = this.getBatchSize(postUpdateFilter, parametersPerRow);
+        let passedRows = 0;
+        for (let i = 0; i < postUpdateRows.length; i += batchSize) {
+            passedRows += await this.countRowsPassingPostUpdate(
+                model,
+                postUpdateRows.slice(i, i + batchSize),
+                beforeUpdateFields,
+                beforeUpdateRows.slice(i, i + batchSize),
+                postUpdateFilter,
+                proceed,
+            );
+        }
+
+        if (passedRows !== Number(updateResult.numAffectedRows ?? 0)) {
+            throw createRejectedByPolicyError(
+                model,
+                RejectedByPolicyReason.NO_ACCESS,
+                'some or all updated rows failed to pass post-update policy check',
+            );
+        }
+    }
+
+    private getBatchSize(filter: OperationNode, parametersPerRow: number) {
+        const query: SelectQueryNode = { kind: 'SelectQueryNode', where: WhereNode.create(filter) };
+        const { parameters } = this.client.$qb.getExecutor().compileQuery(query, createQueryId());
+        // below the limits of 32,766 for SQLite and 65,535 for the others, mapped enums add parameters later
+        const maxParameters = this.dialect.provider === 'sqlite' ? 30_000 : 60_000;
+        const batchSize = Math.floor((maxParameters - parameters.length) / parametersPerRow);
+        return Math.max(1, Math.min(MAX_CHECK_ROWS, batchSize));
+    }
+
+    private async countRowsPassingPostUpdate(
+        model: string,
+        postUpdateRows: Record<string, unknown>[],
+        beforeUpdateFields: string[] | undefined,
+        beforeUpdateRows: Record<string, unknown>[],
+        postUpdateFilter: OperationNode,
+        proceed: ProceedKyselyQueryFunction,
+    ) {
         // entities updated filter
         const idConditions = this.buildIdConditions(model, postUpdateRows);
-
-        // post-update policy filter
-        const postUpdateFilter = this.buildPolicyFilter(model, undefined, 'post-update');
 
         // read the post-update row with filter applied
 
         const eb = expressionBuilder<any, any>();
 
         // before update table is joined if fields from `before()` are used in post-update policies
-        const needsBeforeUpdateJoin = !!beforeUpdateInfo?.fields;
-
         let beforeUpdateTable: SelectQueryNode | undefined = undefined;
 
-        if (needsBeforeUpdateJoin) {
+        if (beforeUpdateFields) {
             // create a `SELECT column1 as field1, column2 as field2, ... FROM (VALUES (...))` table for before-update rows
-            const fieldDefs = beforeUpdateInfo.fields!.map((name) =>
+            const fieldDefs = beforeUpdateFields.map((name) =>
                 QueryUtils.requireField(this.client.$schema, model, name),
             );
-            const rows = beforeUpdateInfo.rows.map((r) => beforeUpdateInfo!.fields!.map((f) => r[f]));
+            const rows = beforeUpdateRows.map((r) => beforeUpdateFields.map((f) => r[f]));
             beforeUpdateTable = this.dialect.buildValuesTableSelect(fieldDefs, rows).toOperationNode();
         }
 
         const postUpdateQuery = eb
             .selectFrom(model)
-            .select(() => [
-                eb(eb.fn('COUNT', [eb.lit(1)]), '=', Number(updateResult.numAffectedRows ?? 0)).as('$condition'),
-            ])
+            .select(() => [eb.fn('COUNT', [eb.lit(1)]).as('$count')])
             .where(() => new ExpressionWrapper(conjunction(this.dialect, [idConditions, postUpdateFilter])))
-            .$if(needsBeforeUpdateJoin, (qb) =>
+            .$if(!!beforeUpdateTable, (qb) =>
                 qb.leftJoin(
                     () => new ExpressionWrapper(beforeUpdateTable!).as('$before'),
                     (join) => {
@@ -463,13 +507,7 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
             );
 
         const postUpdateResult = await proceed(postUpdateQuery.toOperationNode());
-        if (!postUpdateResult.rows[0]?.$condition) {
-            throw createRejectedByPolicyError(
-                model,
-                RejectedByPolicyReason.NO_ACCESS,
-                'some or all updated rows failed to pass post-update policy check',
-            );
-        }
+        return Number(postUpdateResult.rows[0]?.$count ?? 0);
     }
 
     // #endregion
