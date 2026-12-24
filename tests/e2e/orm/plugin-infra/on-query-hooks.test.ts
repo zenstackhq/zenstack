@@ -152,6 +152,29 @@ describe('On query hooks tests', () => {
         expect(hooksCalled).toBe(true);
     });
 
+    it('runs onQuery writes in the same array transaction as the operation', async () => {
+        await _client.user.create({ data: { id: '1', email: 'before@test.com' } });
+        const client = _client.$use({
+            id: 'audit',
+            onQuery: async (ctx) => {
+                if (ctx.model === 'User' && ctx.operation === 'count') {
+                    await ctx.client.$qb
+                        .updateTable('User')
+                        .set({ email: 'after@test.com' })
+                        .where('id', '=', '1')
+                        .execute();
+                    throw new Error('abort transaction');
+                }
+                return ctx.proceed(ctx.args);
+            },
+        });
+
+        await expect(client.$transaction([client.user.count()])).rejects.toThrow('abort transaction');
+        await expect(_client.user.findUnique({ where: { id: '1' } })).resolves.toMatchObject({
+            email: 'before@test.com',
+        });
+    });
+
     it('persists the effect without transaction', async () => {
         let hooksCalled = false;
         const client = _client.$use({
