@@ -335,8 +335,10 @@ export abstract class BaseCrudDialect<Schema extends SchemaDef> {
 
             for (let j = 0; j <= i; j++) {
                 const [field, order] = orderByItems[j]!;
-                const _order = negateOrderBy ? (order === 'asc' ? 'desc' : 'asc') : order;
-                const op = j === i ? (_order === 'asc' ? '>=' : '<=') : '=';
+                // A tie on a prefix must be decided by the next key. Only the full tuple includes the cursor.
+                const ascending = (order === 'asc') !== negateOrderBy;
+                const inclusive = i === orderByItems.length - 1;
+                const op = j < i ? '=' : ascending ? (inclusive ? '>=' : '>') : inclusive ? '<=' : '<';
                 // Fields inherited from a delegate base live on the base table, which is
                 // joined under `delegateJoinAlias`. See buildSelectModel/buildDelegateJoin.
                 const fieldDef = requireField(this.schema, model, field);

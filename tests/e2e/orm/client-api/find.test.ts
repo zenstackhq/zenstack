@@ -261,6 +261,20 @@ describe('Client find tests ', () => {
         ).resolves.toEqual([user1, user2]);
     });
 
+    it('respects the cursor within a group of tied sort keys in both directions', async () => {
+        const first = await createUser(client, 'a@test.com', { id: '1' });
+        const middle = await createUser(client, 'b@test.com', { id: '2' });
+        const last = await createUser(client, 'c@test.com', { id: '3' });
+        const cursor = { id: middle.id };
+        const orderBy = [{ role: 'desc' }, { id: 'asc' }] as const;
+
+        await expect(client.user.findMany({ cursor, orderBy: [...orderBy] })).resolves.toEqual([middle, last]);
+        await expect(client.user.findMany({ cursor, orderBy: [...orderBy], skip: 1 })).resolves.toEqual([last]);
+        await expect(client.user.findMany({ cursor, orderBy: [...orderBy], skip: 1, take: -1 })).resolves.toEqual([
+            first,
+        ]);
+    });
+
     it('works with distinct', async () => {
         if (['sqlite', 'mysql'].includes(client.$schema.provider.type)) {
             await expect(client.user.findMany({ distinct: ['role'] } as any)).rejects.toThrow('not supported');
