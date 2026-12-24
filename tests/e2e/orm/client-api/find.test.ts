@@ -1,5 +1,5 @@
 import type { ClientContract } from '@zenstackhq/orm';
-import { createTestClient } from '@zenstackhq/testtools';
+import { createTestClient, getTestDbProvider } from '@zenstackhq/testtools';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { schema } from '../schemas/basic';
 import { createPosts, createUser } from './utils';
@@ -273,6 +273,19 @@ describe('Client find tests ', () => {
         await expect(client.user.findMany({ cursor, orderBy: [...orderBy], skip: 1, take: -1 })).resolves.toEqual([
             first,
         ]);
+    });
+
+    it('keeps nullable cursor keys in the database sort order', async () => {
+        const a = await createUser(client, 'a@test.com', { id: '1', age: null });
+        const b = await createUser(client, 'b@test.com', { id: '2', age: 10 });
+        const orderBy = [{ role: 'asc' }, { age: 'asc' }] as const;
+        const [first, last] = getTestDbProvider() === 'postgresql' ? [b, a] : [a, b];
+        await expect(client.user.findMany({ cursor: { id: first.id }, orderBy: [...orderBy] })).resolves.toEqual([
+            first,
+            last,
+        ]);
+        await expect(client.user.findMany({ cursor: { id: last.id }, orderBy: [...orderBy] })).resolves.toEqual([last]);
+        await expect(client.user.findMany({ cursor: { id: 'missing' }, orderBy: [...orderBy] })).resolves.toEqual([]);
     });
 
     it('works with distinct', async () => {

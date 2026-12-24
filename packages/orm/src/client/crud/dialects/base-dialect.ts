@@ -344,15 +344,32 @@ export abstract class BaseCrudDialect<Schema extends SchemaDef> {
                 const fieldDef = requireField(this.schema, model, field);
                 const outerAlias = this.delegateFieldAlias(model, modelAlias, fieldDef);
                 const subSelectAlias = this.delegateFieldAlias(model, subQueryAlias, fieldDef);
-                andFilters.push(
-                    this.eb(
-                        this.eb.ref(`${outerAlias}.${field}`),
-                        op,
-                        this.buildSelectModel(model, subQueryAlias)
-                            .select(`${subSelectAlias}.${field}`)
-                            .where(cursorFilter),
-                    ),
-                );
+                const value = this.eb.ref(`${outerAlias}.${field}`);
+                const cursorField = `${subSelectAlias}.${field}`;
+                const cursorRow = this.buildSelectModel(model, subQueryAlias).select(cursorField).where(cursorFilter);
+                const comparison = this.eb(value, op, cursorRow);
+                if (!fieldDef.optional) {
+                    andFilters.push(comparison);
+                    continue;
+                }
+
+                // EXISTS distinguishes a NULL sort key from a missing cursor row.
+                const alternatives = [comparison];
+                const rowNull = this.eb(value, 'is', null);
+                const cursorNull = this.eb.exists(cursorRow.where(cursorField, 'is', null));
+                if (j < i || inclusive) {
+                    alternatives.push(this.eb.and([rowNull, cursorNull]));
+                }
+                if (j === i) {
+                    // PostgreSQL sorts NULL high, SQLite and MySQL sort it low.
+                    const nullsFirst = ascending !== (this.provider === 'postgresql');
+                    alternatives.push(
+                        nullsFirst
+                            ? this.eb.and([this.eb(value, 'is not', null), cursorNull])
+                            : this.eb.and([rowNull, this.eb.exists(cursorRow.where(cursorField, 'is not', null))]),
+                    );
+                }
+                andFilters.push(this.eb.or(alternatives));
             }
 
             filters.push(this.eb.and(andFilters));
