@@ -1,4 +1,4 @@
-import { createPolicyTestClient } from '@zenstackhq/testtools';
+import { createPolicyTestClient, createTestClient } from '@zenstackhq/testtools';
 import { describe, expect, it } from 'vitest';
 
 // https://github.com/zenstackhq/zenstack/issues/2986
@@ -39,5 +39,47 @@ model Video extends Content {
         // filtering by the inherited field
         await expect(db.video.findMany({ where: { status: 'LIVE' } })).resolves.toHaveLength(1);
         await expect(db.video.findMany({ where: { status: 'DRAFT' } })).resolves.toHaveLength(0);
+    });
+
+    it('keeps the columns of all joined sources when expanding select all', async () => {
+        const db = await createTestClient(
+            `
+enum Status {
+    DRAFT @map('draft')
+    LIVE  @map('live')
+}
+
+model User {
+    id    Int    @id
+    email String @unique
+    posts Post[]
+}
+
+model Post {
+    postId   Int    @id
+    status   Status
+    author   User   @relation(fields: [authorId], references: [id])
+    authorId Int
+}
+`,
+        );
+        await db.user.create({
+            data: { id: 1, email: 'u1@test.com', posts: { create: { postId: 2, status: 'LIVE' } } },
+        });
+
+        const expected = { id: 1, email: 'u1@test.com', postId: 2, status: 'LIVE', authorId: 1 };
+        await expect(
+            db.$qb.selectFrom('User').innerJoin('Post', 'Post.authorId', 'User.id').selectAll().execute(),
+        ).resolves.toEqual([expected]);
+        await expect(
+            db.$qb.selectFrom('Post').innerJoin('User', 'User.id', 'Post.authorId').selectAll().execute(),
+        ).resolves.toEqual([expected]);
+        await expect(
+            db.$qb
+                .selectFrom('Post')
+                .innerJoin((eb) => eb.selectFrom('User').select(['id', 'email']).as('u'), 'u.id', 'Post.authorId')
+                .selectAll()
+                .execute(),
+        ).resolves.toEqual([expected]);
     });
 });

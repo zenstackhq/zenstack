@@ -712,12 +712,22 @@ export class QueryNameMapper extends OperationNodeTransformer {
         for (const selection of node.selections ?? []) {
             const processedSelections: { originalField?: string; selection: SelectionNode }[] = [];
             if (SelectAllNode.is(selection.selection)) {
-                // expand `selectAll` to all fields with name mapping if the inner-most scope is
-                // not already mapped, or the model has enum values to map
-                const scope = this.requireCurrentScope();
-                if (scope?.model && (!scope.namesMapped || this.modelUsesEnumWithMappedValues(scope.model))) {
+                // expand `selectAll` to all fields if any source of the query has names or enum values to
+                // map, sources that need no mapping are kept as `source.*`
+                const needsMapping = ({ model, namesMapped }: Scope) =>
+                    !!model && (!namesMapped || this.modelUsesEnumWithMappedValues(model));
+                const sources = this.scopes.slice(-(node.from!.froms.length + (node.joins?.length ?? 0)));
+                if (sources.some(needsMapping)) {
                     // expand
-                    processedSelections.push(...this.createSelectAllFields(scope.model, scope.alias));
+                    for (const source of sources) {
+                        if (needsMapping(source)) {
+                            processedSelections.push(...this.createSelectAllFields(source.model!, source.alias));
+                        } else if (source.alias && IdentifierNode.is(source.alias)) {
+                            processedSelections.push({
+                                selection: SelectionNode.createSelectAllFromTable(TableNode.create(source.alias.name)),
+                            });
+                        }
+                    }
                 } else {
                     // preserve
                     processedSelections.push({
