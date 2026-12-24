@@ -196,8 +196,18 @@ export abstract class BaseCrudDialect<Schema extends SchemaDef> {
         // Some dialects (e.g., postgres) requires DISTINCT ON expressions to match the leftmost ORDER BY expressions.
         // Prepend distinct fields only when the user-supplied orderBy doesn't already satisfy this.
         let effectiveOrderBy = args.orderBy;
+        if (args.cursor) {
+            // Use the same effective key sequence for ORDER BY and the cursor
+            // predicate, including when optional keys were all omitted.
+            const keys = ensureArray(args.orderBy ?? []).flatMap((item) =>
+                Object.entries(item)
+                    .filter(([, value]) => value !== undefined)
+                    .map(([key, value]) => ({ [key]: value })),
+            );
+            effectiveOrderBy = (keys.length ? keys : makeDefaultOrderBy(this.schema, model)) as typeof args.orderBy;
+        }
         if (distinctFields.length > 0 && this.supportsDistinctOn) {
-            const existingOrderBy = enumerate(args.orderBy).filter((o) => Object.keys(o as object).length > 0);
+            const existingOrderBy = enumerate(effectiveOrderBy).filter((o) => Object.keys(o as object).length > 0);
             const alreadySatisfied = distinctFields.every(
                 (f, i) => i < existingOrderBy.length && Object.keys(existingOrderBy[i] as object)[0] === f,
             );
@@ -321,18 +331,9 @@ export abstract class BaseCrudDialect<Schema extends SchemaDef> {
         negateOrderBy: boolean,
         modelAlias: string,
     ) {
-        // Match buildOrderBy: an omitted optional sort must not make the
-        // preceding key a strict prefix or change the default cursor order.
         const orderByItems = ensureArray(orderBy ?? []).flatMap((obj) =>
-            Object.entries<SortOrder | { sort: SortOrder; nulls?: NullsOrder }>(obj).filter(
-                ([, value]) => value !== undefined,
-            ),
+            Object.entries<SortOrder | { sort: SortOrder; nulls?: NullsOrder }>(obj),
         );
-        if (!orderByItems.length) {
-            orderByItems.push(
-                ...ensureArray(makeDefaultOrderBy(this.schema, model)).flatMap((obj) => Object.entries<SortOrder>(obj)),
-            );
-        }
 
         const subQueryAlias = `${model}$cursor$sub`;
         const cursorFilter = this.buildFilter(model, subQueryAlias, cursor);

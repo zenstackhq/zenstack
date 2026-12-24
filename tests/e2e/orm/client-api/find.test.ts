@@ -313,6 +313,15 @@ describe('Client find tests ', () => {
         await expect(client.user.findMany({ cursor, orderBy: { age: undefined } })).resolves.toEqual([last]);
     });
 
+    it('applies default key ordering before limiting a cursor with no effective sort', async () => {
+        const last = await createUser(client, 'b@test.com', { id: '2' });
+        const first = await createUser(client, 'a@test.com', { id: '1' });
+        await expect(
+            client.user.findMany({ cursor: { id: first.id }, orderBy: { age: undefined }, take: 1 }),
+        ).resolves.toEqual([first]);
+        await expect(client.user.findMany({ cursor: { id: last.id }, take: -1 })).resolves.toEqual([last]);
+    });
+
     it('works with distinct', async () => {
         if (['sqlite', 'mysql'].includes(client.$schema.provider.type)) {
             await expect(client.user.findMany({ distinct: ['role'] } as any)).rejects.toThrow('not supported');
