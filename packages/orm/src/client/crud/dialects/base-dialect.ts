@@ -321,11 +321,18 @@ export abstract class BaseCrudDialect<Schema extends SchemaDef> {
         negateOrderBy: boolean,
         modelAlias: string,
     ) {
-        const _orderBy = orderBy ?? makeDefaultOrderBy(this.schema, model);
-
-        const orderByItems = ensureArray(_orderBy).flatMap((obj) =>
-            Object.entries<SortOrder | { sort: SortOrder; nulls?: NullsOrder }>(obj),
+        // Match buildOrderBy: an omitted optional sort must not make the
+        // preceding key a strict prefix or change the default cursor order.
+        const orderByItems = ensureArray(orderBy ?? []).flatMap((obj) =>
+            Object.entries<SortOrder | { sort: SortOrder; nulls?: NullsOrder }>(obj).filter(
+                ([, value]) => value !== undefined,
+            ),
         );
+        if (!orderByItems.length) {
+            orderByItems.push(
+                ...ensureArray(makeDefaultOrderBy(this.schema, model)).flatMap((obj) => Object.entries<SortOrder>(obj)),
+            );
+        }
 
         const subQueryAlias = `${model}$cursor$sub`;
         const cursorFilter = this.buildFilter(model, subQueryAlias, cursor);
