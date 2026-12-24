@@ -18,6 +18,71 @@ describe('Entity mutation hooks tests', () => {
         await _client?.$disconnect();
     });
 
+    it('keeps the full row for afterEntityMutation without expanding the caller selection', async () => {
+        const observed: unknown[] = [];
+        const client = _client.$use({
+            id: 'observe',
+            onEntityMutation: {
+                $all: {
+                    async afterEntityMutation({ loadAfterMutationEntities }) {
+                        observed.push(...((await loadAfterMutationEntities()) ?? []));
+                    },
+                },
+            },
+        });
+        const data = { id: '1', email: 'user@test.com' };
+        const select = { id: true } as const;
+        await expect(client.user.create({ data, select })).resolves.toEqual({ id: '1' });
+        await expect(client.user.update({ where: { id: '1' }, data: { name: 'new' }, select })).resolves.toEqual({
+            id: '1',
+        });
+        expect(observed).toMatchObject([data, { ...data, name: 'new' }]);
+
+        const where = { id: '1' };
+        const updated = await client.user.upsert({
+            where,
+            create: data,
+            update: { name: 'again' },
+            omit: { email: true },
+        });
+        expect(updated).toMatchObject({ id: '1', name: 'again' });
+        expect(updated).not.toHaveProperty('email');
+
+        if (client.$schema.provider.type !== ('mysql' as any)) {
+            const second = { id: '2', email: 'second@test.com' };
+            await expect(client.user.createManyAndReturn({ data: [second], select })).resolves.toEqual([{ id: '2' }]);
+            await expect(client.user.updateManyAndReturn({ where, data: { name: 'bulk' }, select })).resolves.toEqual([
+                { id: '1' },
+            ]);
+        }
+    });
+
+    it('computes selected result fields before omitting their dependencies', async () => {
+        const options = { omit: { user: { name: true } }, dialect: {} as any } as const;
+        const db = await createTestClient<typeof schema, typeof options>(schema, options);
+        try {
+            const client = db.$use({
+                id: 'greeting',
+                result: { user: { greeting: { needs: { name: true }, compute: (user) => 'Hello ' + user.name } } },
+                onEntityMutation: {
+                    $all: {
+                        async afterEntityMutation({ loadAfterMutationEntities }) {
+                            await loadAfterMutationEntities();
+                        },
+                    },
+                },
+            });
+            await expect(
+                client.user.create({
+                    data: { email: 'example@test.com', name: 'Alice' },
+                    select: { greeting: true },
+                }),
+            ).resolves.toEqual({ greeting: 'Hello Alice' });
+        } finally {
+            await db.$disconnect();
+        }
+    });
+
     it('can intercept all mutations', async () => {
         const beforeCalled = { create: false, update: false, delete: false };
         const afterCalled = { create: false, update: false, delete: false };
