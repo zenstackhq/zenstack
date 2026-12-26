@@ -1147,17 +1147,18 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
                 }
                 // Node items were built by the ORM from already-transformed input, so they're used
                 // as is: transforming them again would double-encode values (e.g. Json strings).
-                if (CastNode.is(itemNode)) {
-                    // some dialects wrap the value in a cast, e.g. MySQL's `CAST(? AS JSON)` for Json
-                    // fields, or `CAST('null' AS JSON)` for `JsonNull`
-                    result.push({
-                        node: itemNode,
-                        raw: ValueNode.is(itemNode.expression) ? itemNode.expression.value : undefined,
-                    });
-                    continue;
+                // Some dialects wrap the value in a cast, e.g. MySQL's `CAST(? AS JSON)` for Json
+                // fields, or `CAST('null' AS JSON)` for `JsonNull`. Only constants are accepted: the
+                // check and the insert evaluate the item separately, so a non-constant expression
+                // (e.g. `CAST(random() AS INTEGER)`) could pass the check with one value and be
+                // inserted with another.
+                if (!isConstantInsertValue(itemNode)) {
+                    throw createUnsupportedError(
+                        `Non-constant value for field "${fields[i]}" is not supported when the inserted row must be checked against create policies`,
+                    );
                 }
-                invariant(ValueNode.is(itemNode), `expecting a ValueNode, got ${itemNode.kind}`);
-                result.push({ node: itemNode, raw: itemNode.value });
+                const valueNode = CastNode.is(itemNode) ? itemNode.expression : itemNode;
+                result.push({ node: itemNode, raw: ValueNode.is(valueNode) ? valueNode.value : undefined });
             } else {
                 // raw items are the same values the insert will bind, so they're used as is: the
                 // policy check must see exactly what gets inserted (transforming them again would
@@ -1594,4 +1595,21 @@ class TableReferenceStripper extends OperationNodeTransformer {
     }
 
     // #endregion
+}
+
+/**
+ * Whether an insert value node is a constant: a value, a literal (`sql.lit(...)`, which Kysely builds
+ * as a raw node with no SQL text around its child), or a cast of one.
+ */
+function isConstantInsertValue(node: OperationNode): boolean {
+    if (ValueNode.is(node)) {
+        return true;
+    }
+    if (CastNode.is(node)) {
+        return isConstantInsertValue(node.expression);
+    }
+    if (RawNode.is(node)) {
+        return node.sqlFragments.every((f) => f === '') && node.parameters.every(isConstantInsertValue);
+    }
+    return false;
 }

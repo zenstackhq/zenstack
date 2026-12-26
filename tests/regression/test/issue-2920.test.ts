@@ -164,4 +164,42 @@ model Post {
             expect(captured[0]).toContain('"ok"');
         });
     }
+
+    // the check and the insert evaluate cast items separately, so only constant casts are accepted
+    it('rejects non-constant cast values in a policy-checked insert', async () => {
+        const db: any = await createPolicyTestClient(
+            `
+model Foo {
+    id Int @id @default(autoincrement())
+    x Int
+    @@allow('read', true)
+    @@allow('create', x > 0)
+}
+            `,
+            { provider: 'sqlite' } as any,
+        );
+
+        await expect(
+            db.$qb
+                .insertInto('Foo')
+                .values((eb: any) => ({ x: eb.cast(eb.fn('random'), 'integer') }))
+                .execute(),
+        ).rejects.toThrow(/Non-constant value for field "x" is not supported/);
+        await expect(db.$unuseAll().foo.count()).resolves.toBe(0);
+
+        // a cast of a constant is still evaluated against the policy
+        await expect(
+            db.$qb
+                .insertInto('Foo')
+                .values((eb: any) => ({ x: eb.cast(eb.val(5), 'integer') }))
+                .execute(),
+        ).resolves.toBeTruthy();
+        await expect(
+            db.$qb
+                .insertInto('Foo')
+                .values((eb: any) => ({ x: eb.cast(eb.val(-5), 'integer') }))
+                .execute(),
+        ).toBeRejectedByPolicy();
+        await expect(db.$unuseAll().foo.findMany()).resolves.toEqual([{ id: 1, x: 5 }]);
+    });
 });
