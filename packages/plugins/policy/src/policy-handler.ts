@@ -3,7 +3,6 @@ import type { BaseCrudDialect, ClientContract, CRUD_EXT, ProceedKyselyQueryFunct
 import { getCrudDialect, QueryUtils, RejectedByPolicyReason, SchemaUtils } from '@zenstackhq/orm';
 import {
     ExpressionUtils,
-    type BuiltinType,
     type Expression,
     type CallExpression,
     type MemberExpression,
@@ -992,9 +991,7 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
         proceed: ProceedKyselyQueryFunction,
     ) {
         const fields = node.columns?.map((c) => c.column.name) ?? [];
-        const valueRows = node.values
-            ? this.unwrapCreateValueRows(node.values, mutationModel, fields, isManyToManyJoinTable)
-            : [[]];
+        const valueRows = node.values ? this.unwrapCreateValueRows(node.values, fields) : [[]];
 
         if (isManyToManyJoinTable) {
             for (const values of valueRows) {
@@ -1122,34 +1119,21 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
         }
     }
 
-    private unwrapCreateValueRows(
-        node: OperationNode,
-        model: string,
-        fields: string[],
-        isManyToManyJoinTable: boolean,
-    ) {
+    private unwrapCreateValueRows(node: OperationNode, fields: string[]) {
         // Whether row items are operation nodes is determined by the row node's kind:
         // `ValueListNode` items are always nodes, `PrimitiveValueListNode` items are always
         // raw values. Never inspect an item's shape, because user data (e.g., Json values)
         // may legitimately carry a `kind` key.
         if (ValuesNode.is(node)) {
-            return node.values.map((v) =>
-                this.unwrapCreateValueRow(v.values, model, fields, isManyToManyJoinTable, ValueListNode.is(v)),
-            );
+            return node.values.map((v) => this.unwrapCreateValueRow(v.values, fields, ValueListNode.is(v)));
         } else if (PrimitiveValueListNode.is(node)) {
-            return [this.unwrapCreateValueRow(node.values, model, fields, isManyToManyJoinTable, false)];
+            return [this.unwrapCreateValueRow(node.values, fields, false)];
         } else {
             invariant(false, `Unexpected node kind: ${node.kind} for unwrapping create values`);
         }
     }
 
-    private unwrapCreateValueRow(
-        data: readonly unknown[],
-        model: string,
-        fields: string[],
-        isImplicitManyToManyJoinTable: boolean,
-        itemsAreNodes: boolean,
-    ) {
+    private unwrapCreateValueRow(data: readonly unknown[], fields: string[], itemsAreNodes: boolean) {
         invariant(data.length === fields.length, 'data length must match fields length');
         const result: { node: OperationNode; raw: unknown }[] = [];
         for (let i = 0; i < data.length; i++) {
@@ -1161,28 +1145,24 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
                     result.push({ node: ValueNode.createImmediate(null), raw: null });
                     continue;
                 }
-                const fieldDef = QueryUtils.requireField(this.client.$schema, model, fields[i]!);
-                // some dialects wrap the value in a cast (e.g. MySQL's `CAST(? AS JSON)` for Json fields)
-                const valueNode = CastNode.is(itemNode) ? itemNode.expression : itemNode;
-                invariant(ValueNode.is(valueNode), `expecting a ValueNode, got ${valueNode.kind}`);
-                result.push({
-                    node: ValueNode.create(
-                        this.dialect.transformInput(valueNode.value, fieldDef.type as BuiltinType, !!fieldDef.array),
-                    ),
-                    raw: valueNode.value,
-                });
-            } else {
-                let value: unknown = item;
-
-                // many-to-many join table is not a model so we don't have field definitions,
-                // but there's no need to transform values anyway because they're the fields
-                // are all foreign keys
-                if (!isImplicitManyToManyJoinTable) {
-                    const fieldDef = QueryUtils.requireField(this.client.$schema, model, fields[i]!);
-                    value = this.dialect.transformInput(item, fieldDef.type as BuiltinType, !!fieldDef.array);
+                // Node items were built by the ORM from already-transformed input, so they're used
+                // as is: transforming them again would double-encode values (e.g. Json strings).
+                if (CastNode.is(itemNode)) {
+                    // some dialects wrap the value in a cast, e.g. MySQL's `CAST(? AS JSON)` for Json
+                    // fields, or `CAST('null' AS JSON)` for `JsonNull`
+                    result.push({
+                        node: itemNode,
+                        raw: ValueNode.is(itemNode.expression) ? itemNode.expression.value : undefined,
+                    });
+                    continue;
                 }
-
-                result.push({ node: ValueNode.create(value), raw: value });
+                invariant(ValueNode.is(itemNode), `expecting a ValueNode, got ${itemNode.kind}`);
+                result.push({ node: itemNode, raw: itemNode.value });
+            } else {
+                // raw items are the same values the insert will bind, so they're used as is: the
+                // policy check must see exactly what gets inserted (transforming them again would
+                // double-encode values, e.g. Json strings)
+                result.push({ node: ValueNode.create(item), raw: item });
             }
         }
         return result;
