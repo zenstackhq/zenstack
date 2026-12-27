@@ -554,4 +554,43 @@ model Record {
             db.record.create({ data: { end: new Date('2005-01-01T00:00:00.000Z') } }),
         ).toBeRejectedByValidation(['stamp must not be after end']);
     });
+
+    // list types are only supported on PostgreSQL
+    it.skipIf(getTestDbProvider() !== 'postgresql')('compares DateTime list items by timestamp', async () => {
+        const db = await createTestClient(`
+model Calendar {
+    id     Int        @id @default(autoincrement())
+    dates  DateTime[]
+    target DateTime
+
+    @@validate(has(dates, target), 'dates must include target')
+}
+`);
+        await expect(
+            db.calendar.create({
+                data: { dates: [new Date('2024-01-01T00:00:00.000Z')], target: new Date('2024-01-01T00:00:00.000Z') },
+            }),
+        ).resolves.toMatchObject({ target: new Date('2024-01-01T00:00:00.000Z') });
+        await expect(
+            db.calendar.create({
+                data: { dates: [new Date('2024-01-01T00:00:00.000Z')], target: new Date('2025-01-01T00:00:00.000Z') },
+            }),
+        ).toBeRejectedByValidation(['dates must include target']);
+    });
+
+    it.skipIf(getTestDbProvider() !== 'postgresql')('does not read the default of a time-only field', async () => {
+        const db = await createTestClient(`
+model Shift {
+    id    Int      @id @default(autoincrement())
+    start DateTime @db.Time @default("1970-01-01T09:00:00.000Z")
+    end   DateTime @db.Time
+
+    @@validate(!(end < start), 'end must not be before start')
+}
+`);
+        // end is stored as 08:00, which is before the stored 09:00 start
+        await expect(db.shift.create({ data: { end: new Date('2025-01-01T08:00:00.000Z') } })).toBeRejectedByValidation(
+            ['end must not be before start'],
+        );
+    });
 });

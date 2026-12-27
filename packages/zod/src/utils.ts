@@ -528,14 +528,19 @@ type CreateDefaults = {
  * of a primitive type (`type MyDate with DateTime`) is decoded by the type's base, which `typeDefs`
  * gives. A default that the ORM or the database generates, such as `autoincrement()` or `now()`, is
  * not a literal and is left out, and so is the default of an `@updatedAt` field, which the create
- * fills with the current time instead.
+ * fills with the current time instead. The default of a field stored as a date or a time of day
+ * only (`@db.Date`, `@db.Time`, `@db.Timetz`) is left out too: the database keeps only part of it,
+ * so the full `Date` would not compare like the stored value.
  */
+const DATE_OR_TIME_ONLY_ATTRIBUTES = ['@db.Date', '@db.Time', '@db.Timetz'];
+
 export function getLiteralDefaults(fields: Record<string, FieldDef>, typeDefs?: Record<string, TypeDefDef>) {
     const result: Record<string, unknown> = {};
     for (const [name, fieldDef] of Object.entries(fields)) {
         const value = fieldDef.default;
         if (
             fieldDef.updatedAt ||
+            fieldDef.attributes?.some((attr) => DATE_OR_TIME_ONLY_ATTRIBUTES.includes(attr.name)) ||
             value === undefined ||
             value === null ||
             (typeof value === 'object' && !Array.isArray(value))
@@ -670,6 +675,13 @@ function toEquatable(value: unknown) {
     return value instanceof Date ? value.getTime() : value;
 }
 
+/**
+ * Tells whether two values are equal, comparing dates by timestamp (see {@link toEquatable}).
+ */
+function isSameValue(a: unknown, b: unknown) {
+    return toEquatable(a) === toEquatable(b);
+}
+
 function evalBinary(data: any, expr: BinaryExpression) {
     const left = evalExpression(data, expr.left);
     const right = evalExpression(data, expr.right);
@@ -703,22 +715,22 @@ function evalBinary(data: any, expr: BinaryExpression) {
             if (!Array.isArray(left)) {
                 return false;
             }
-            return left.some((item) => item === right);
+            return left.some((item) => isSameValue(item, right));
         case '!':
             if (!Array.isArray(left)) {
                 return false;
             }
-            return left.every((item) => item === right);
+            return left.every((item) => isSameValue(item, right));
         case '^':
             if (!Array.isArray(left)) {
                 return false;
             }
-            return !left.some((item) => item === right);
+            return !left.some((item) => isSameValue(item, right));
         case 'in':
             if (!Array.isArray(right)) {
                 return false;
             }
-            return right.includes(left);
+            return right.some((item) => isSameValue(item, left));
         default:
             throw new SchemaFactoryError(`Unsupported binary operator: ${expr.op}`);
     }
@@ -838,13 +850,13 @@ function evalCall(data: any, expr: CallExpression) {
 
             const search = evalExpression(data, expr.args?.[1])!;
             if (f === 'has') {
-                return fieldArg.some((item) => item === search);
+                return fieldArg.some((item) => isSameValue(item, search));
             } else if (f === 'hasEvery') {
                 invariant(Array.isArray(search), 'hasEvery second argument must be an array');
-                return search.every((v) => fieldArg.some((item) => item === v));
+                return search.every((v) => fieldArg.some((item) => isSameValue(item, v)));
             } else {
                 invariant(Array.isArray(search), 'hasSome second argument must be an array');
-                return search.some((v) => fieldArg.some((item) => item === v));
+                return search.some((v) => fieldArg.some((item) => isSameValue(item, v)));
             }
         }
         case 'isEmpty': {
