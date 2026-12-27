@@ -462,6 +462,10 @@ function partialDataTriggersRule(data: unknown, triggers: PartialTriggers) {
     if (typeof data !== 'object' || data === null) {
         return false;
     }
+    if (triggers.fields.length === 0 && triggers.relations.length === 0) {
+        // a rule that references no field does not depend on what the data sends
+        return true;
+    }
     return (
         triggers.fields.some((field) => field in data) ||
         triggers.relations.some((relation) => relationChangesForeignKey((data as Record<string, unknown>)[relation]))
@@ -533,6 +537,13 @@ function evalExpression(data: any, expr: Expression): unknown {
  */
 const ABSENT = Symbol('absent');
 
+/**
+ * Reads a value as a Boolean, treating an ABSENT field like null.
+ */
+function toBoolean(value: unknown) {
+    return value === ABSENT ? false : Boolean(value);
+}
+
 function evalField(data: any, e: FieldExpression) {
     if (data == null || !(e.field in data)) {
         return ABSENT;
@@ -545,7 +556,7 @@ function evalUnary(data: any, expr: UnaryExpression) {
     const operand = evalExpression(data, expr.operand);
     switch (expr.op) {
         case '!':
-            return !operand;
+            return !toBoolean(operand);
         default:
             throw new SchemaFactoryError(`Unsupported unary operator: ${expr.op}`);
     }
@@ -556,9 +567,9 @@ function evalBinary(data: any, expr: BinaryExpression) {
     const right = evalExpression(data, expr.right);
     switch (expr.op) {
         case '&&':
-            return Boolean(left) && Boolean(right);
+            return toBoolean(left) && toBoolean(right);
         case '||':
-            return Boolean(left) || Boolean(right);
+            return toBoolean(left) || toBoolean(right);
         case '==':
             // Treat ABSENT the same as null for equality checks — an absent
             // optional field and an explicit null are semantically equivalent.

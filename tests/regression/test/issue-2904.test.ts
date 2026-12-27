@@ -175,4 +175,57 @@ model Range {
             'min must not exceed max',
         ]);
     });
+
+    it('treats a field the update leaves out as null in a Boolean rule', async () => {
+        const db = await createTestClient(`
+model Doc {
+    id       Int     @id @default(autoincrement())
+    name     String?
+    approved Boolean @default(false)
+
+    @@validate(this.approved || this.name != null, 'needs a name unless approved')
+}
+
+model Note {
+    id       Int     @id @default(autoincrement())
+    name     String?
+    archived Boolean @default(false)
+
+    @@validate(!this.archived || this.name != null, 'an archived note needs a name')
+}
+`);
+        const doc = await db.doc.create({ data: { name: 'a' } });
+        await expect(db.doc.update({ where: { id: doc.id }, data: { name: null } })).toBeRejectedByValidation([
+            'needs a name unless approved',
+        ]);
+        await expect(
+            db.doc.update({ where: { id: doc.id }, data: { name: null, approved: true } }),
+        ).resolves.toMatchObject({ name: null, approved: true });
+
+        const note = await db.note.create({ data: { name: 'a' } });
+        await expect(db.note.update({ where: { id: note.id }, data: { name: null } })).resolves.toMatchObject({
+            name: null,
+        });
+        await expect(
+            db.note.update({ where: { id: note.id }, data: { name: null, archived: true } }),
+        ).toBeRejectedByValidation(['an archived note needs a name']);
+    });
+
+    it('checks a rule that references no field on every update', async () => {
+        const db = await createTestClient(`
+model Item {
+    id   Int    @id @default(autoincrement())
+    name String
+
+    @@validate(false, 'items are read-only')
+}
+`);
+        await db.$qb.insertInto('Item').values({ name: 'a' }).execute();
+        const item = await db.item.findFirstOrThrow();
+
+        await expect(db.item.update({ where: { id: item.id }, data: { name: 'b' } })).toBeRejectedByValidation([
+            'items are read-only',
+        ]);
+        await expect(db.item.updateMany({ data: { name: 'b' } })).toBeRejectedByValidation(['items are read-only']);
+    });
 });
