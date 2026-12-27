@@ -363,6 +363,8 @@ export function collectFieldRefs(expr: Expression): Set<string> {
  *
  * Pass `options.defaults` when the data is a create payload: a field the data
  * leaves out is then read as its default value, which the stored row will hold.
+ * A foreign key is not read as its default when the data sets its relation,
+ * which supplies the key instead (see `options.relationForeignKeys`).
  *
  * Note: `@@validate` conditions are restricted by the ZModel compiler to
  * scalar fields of the same model only — relation fields are a compile error.
@@ -381,7 +383,8 @@ export function addCustomValidation(
         /**
          * Maps each relation field to the foreign-key fields it sets. In partial mode, a
          * relation field in the data counts as sending its foreign keys, unless it holds
-         * only a nested `update`, which cannot change them.
+         * only a nested `update`, which cannot change them. With `defaults`, a foreign key
+         * whose relation field is in the data is not read as its default.
          */
         relationForeignKeys?: Record<string, readonly string[]>;
         /**
@@ -423,7 +426,9 @@ export function addCustomValidation(
             message,
             path,
             options?.partial ? partialTriggers(expr, options.relationForeignKeys) : undefined,
-            options?.defaults,
+            options?.defaults
+                ? { values: options.defaults, relationForeignKeys: options.relationForeignKeys }
+                : undefined,
         );
     }
     return result;
@@ -492,7 +497,7 @@ function applyValidation(
     message: string | undefined,
     path: string[] | undefined,
     triggers: PartialTriggers | undefined,
-    defaults: Record<string, unknown> | undefined,
+    defaults: CreateDefaults | undefined,
 ) {
     const options: Parameters<typeof schema.refine>[1] = {};
     if (message) {
@@ -509,31 +514,71 @@ function applyValidation(
     }, options);
 }
 
+type CreateDefaults = {
+    /** The default value of each field. */
+    values: Record<string, unknown>;
+    /** Maps each relation field to the foreign-key fields it sets. */
+    relationForeignKeys: Record<string, readonly string[]> | undefined;
+};
+
 /**
- * Returns the literal default value of each field that has one. A default that the ORM or the
- * database generates, such as `autoincrement()` or `now()`, is not a literal and is left out.
+ * Returns the literal default value of each field that has one, as the create stores it: a Json
+ * default (a JSON string in the schema) is parsed, and a DateTime default becomes a `Date`. A
+ * default that the ORM or the database generates, such as `autoincrement()` or `now()`, is not a
+ * literal and is left out.
  */
 export function getLiteralDefaults(fields: Record<string, FieldDef>) {
     const result: Record<string, unknown> = {};
     for (const [name, fieldDef] of Object.entries(fields)) {
         const value = fieldDef.default;
-        if (value !== undefined && value !== null && (typeof value !== 'object' || Array.isArray(value))) {
-            result[name] = value;
+        if (value === undefined || value === null || (typeof value === 'object' && !Array.isArray(value))) {
+            continue;
+        }
+        try {
+            result[name] = Array.isArray(value)
+                ? value.map((item) => decodeDefault(fieldDef, item))
+                : decodeDefault(fieldDef, value);
+        } catch {
+            // a default that cannot be decoded is left out and reads as missing
         }
     }
     return result;
 }
 
+function decodeDefault(fieldDef: FieldDef, value: unknown) {
+    if (typeof value !== 'string') {
+        return value;
+    }
+    if (fieldDef.type === 'Json') {
+        return JSON.parse(value);
+    }
+    if (fieldDef.type === 'DateTime') {
+        const date = new Date(value);
+        if (isNaN(date.getTime())) {
+            throw new Error(`invalid DateTime default: ${value}`);
+        }
+        return date;
+    }
+    return value;
+}
+
 /**
- * Fills the fields that `data` leaves out with their values from `defaults`.
+ * Fills the fields that `data` leaves out with their default values. A foreign key keeps no
+ * default when the data sets its relation, because the relation supplies the key.
  */
-function withDefaults(data: unknown, defaults: Record<string, unknown> | undefined) {
+function withDefaults(data: unknown, defaults: CreateDefaults | undefined) {
     if (!defaults || typeof data !== 'object' || data === null) {
         return data;
     }
     const result: Record<string, unknown> = { ...data };
-    for (const [field, value] of Object.entries(defaults)) {
-        if (result[field] === undefined) {
+    const setByRelation = new Set<string>();
+    for (const [relation, foreignKeys] of Object.entries(defaults.relationForeignKeys ?? {})) {
+        if (result[relation] !== undefined) {
+            foreignKeys.forEach((fk) => setByRelation.add(fk));
+        }
+    }
+    for (const [field, value] of Object.entries(defaults.values)) {
+        if (result[field] === undefined && !setByRelation.has(field)) {
             result[field] = value;
         }
     }

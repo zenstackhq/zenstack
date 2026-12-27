@@ -414,4 +414,65 @@ model Event {
 `);
         await expect(db.event.create({ data: {} })).resolves.toMatchObject({ name: null });
     });
+
+    it('does not read a foreign key default when a relation sets the key', async () => {
+        const db = await createTestClient(`
+model Parent {
+    id       Int     @id
+    children Child[]
+}
+
+model Child {
+    id       Int     @id @default(autoincrement())
+    parent   Parent? @relation(fields: [parentId], references: [id])
+    parentId Int?    @default(0)
+
+    @@validate(parentId > 0, 'needs a parent')
+}
+`);
+        await expect(db.child.create({ data: {} })).toBeRejectedByValidation(['needs a parent']);
+
+        await db.parent.create({ data: { id: 1 } });
+        await expect(db.child.create({ data: { parent: { connect: { id: 1 } } } })).resolves.toMatchObject({
+            parentId: 1,
+        });
+        await expect(db.child.create({ data: { parent: { create: { id: 2 } } } })).resolves.toMatchObject({
+            parentId: 2,
+        });
+        await expect(
+            db.parent.update({ where: { id: 1 }, data: { children: { create: {} } }, include: { children: true } }),
+        ).resolves.toMatchObject({ children: [{ parentId: 1 }, { parentId: 1 }] });
+    });
+
+    it('reads a Json default as the value the create stores', async () => {
+        const db = await createTestClient(`
+model Flag {
+    id Int  @id @default(autoincrement())
+    a  Json @default("false")
+    b  Json
+
+    @@validate(a == null || a == b, 'a must equal b')
+}
+`);
+        await expect(db.flag.create({ data: { b: false } })).resolves.toMatchObject({ a: false, b: false });
+        await expect(db.flag.create({ data: { b: true } })).toBeRejectedByValidation(['a must equal b']);
+    });
+
+    it('reads a DateTime default as the value the create stores', async () => {
+        const db = await createTestClient(`
+model Period {
+    id    Int      @id @default(autoincrement())
+    start DateTime @default("2024-01-01T00:00:00.000Z")
+    end   DateTime
+
+    @@validate(start < end, 'start must be before end')
+}
+`);
+        await expect(db.period.create({ data: { end: new Date('2025-01-01T00:00:00.000Z') } })).resolves.toMatchObject({
+            start: new Date('2024-01-01T00:00:00.000Z'),
+        });
+        await expect(
+            db.period.create({ data: { end: new Date('2023-01-01T00:00:00.000Z') } }),
+        ).toBeRejectedByValidation(['start must be before end']);
+    });
 });
