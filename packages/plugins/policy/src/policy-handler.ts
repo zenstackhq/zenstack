@@ -13,6 +13,7 @@ import {
     AndNode,
     BinaryOperationNode,
     CastNode,
+    DataTypeNode,
     ColumnNode,
     DefaultInsertValueNode,
     DeleteQueryNode,
@@ -1599,14 +1600,15 @@ class TableReferenceStripper extends OperationNodeTransformer {
 
 /**
  * Whether an insert value node is a constant: a value, a literal (`sql.lit(...)`, which Kysely builds
- * as a raw node with no SQL text around its child), or a cast of one.
+ * as a raw node with no SQL text around its child), or a cast of one to a plain data type.
  */
 function isConstantInsertValue(node: OperationNode): boolean {
     if (ValueNode.is(node)) {
         return true;
     }
     if (CastNode.is(node)) {
-        return isConstantInsertValue(node.expression);
+        // the data type can be raw SQL (`sql.raw(...)`), which could hide a non-constant expression
+        return DataTypeNode.is(node.dataType) && isConstantInsertValue(node.expression);
     }
     if (RawNode.is(node)) {
         return node.sqlFragments.every((f) => f === '') && node.parameters.every(isConstantInsertValue);
