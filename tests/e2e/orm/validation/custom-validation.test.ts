@@ -593,4 +593,38 @@ model Shift {
             ['end must not be before start'],
         );
     });
+
+    // list types are only supported on PostgreSQL
+    it.skipIf(getTestDbProvider() !== 'postgresql')('compares BigInt list items by numeric value', async () => {
+        const db = await createTestClient(
+            `
+model Bag {
+    id     Int      @id @default(autoincrement())
+    values BigInt[] @default([1])
+    target BigInt
+
+    @@validate(has(values, target), 'values must include target')
+}
+`,
+            // $pushSchema cannot create a BigInt list column with a default
+            { usePrismaPush: true },
+        );
+        await expect(db.bag.create({ data: { target: 1n } })).resolves.toMatchObject({ values: [1n] });
+        await expect(db.bag.create({ data: { target: 2n } })).toBeRejectedByValidation(['values must include target']);
+    });
+
+    // list types are only supported on PostgreSQL
+    it.skipIf(getTestDbProvider() !== 'postgresql')('does not equate a date with a number', async () => {
+        const db = await createTestClient(`
+model Log {
+    id    Int        @id @default(autoincrement())
+    dates DateTime[]
+
+    @@validate(!has(dates, 0), 'dates must not include 0')
+}
+`);
+        await expect(db.log.create({ data: { dates: [new Date(0)] } })).resolves.toMatchObject({
+            dates: [new Date(0)],
+        });
+    });
 });

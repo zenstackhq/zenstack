@@ -664,22 +664,41 @@ function evalUnary(data: any, expr: UnaryExpression) {
 }
 
 /**
- * Reads a value for an equality check. ABSENT counts as null, since an absent optional field and an
- * explicit null are semantically equivalent, and a `Date` counts as its timestamp, so two equal
- * dates are equal although they are different objects.
+ * Reads a value for an equality check: ABSENT counts as null, since an absent optional field and an
+ * explicit null are semantically equivalent.
  */
-function toEquatable(value: unknown) {
-    if (value === ABSENT) {
-        return null;
-    }
-    return value instanceof Date ? value.getTime() : value;
+function absentAsNull(value: unknown) {
+    return value === ABSENT ? null : value;
 }
 
 /**
- * Tells whether two values are equal, comparing dates by timestamp (see {@link toEquatable}).
+ * Tells whether two values are equal for `==` and `!=`. Two dates are equal when their timestamps
+ * are, although they are different objects; other values use loose equality.
+ */
+function isLooseEqual(a: unknown, b: unknown) {
+    a = absentAsNull(a);
+    b = absentAsNull(b);
+    if (a instanceof Date && b instanceof Date) {
+        return a.getTime() === b.getTime();
+    }
+    return a == b;
+}
+
+/**
+ * Tells whether two values are the same, for list membership (`has`, `in` and the like). Two dates
+ * are the same when their timestamps are, and a number and a bigint when their numeric values are
+ * (a BigInt default comes as a number); other values use strict equality.
  */
 function isSameValue(a: unknown, b: unknown) {
-    return toEquatable(a) === toEquatable(b);
+    a = absentAsNull(a);
+    b = absentAsNull(b);
+    if (a instanceof Date && b instanceof Date) {
+        return a.getTime() === b.getTime();
+    }
+    if ((typeof a === 'bigint' && typeof b === 'number') || (typeof a === 'number' && typeof b === 'bigint')) {
+        return a == b;
+    }
+    return a === b;
 }
 
 function evalBinary(data: any, expr: BinaryExpression) {
@@ -691,9 +710,9 @@ function evalBinary(data: any, expr: BinaryExpression) {
         case '||':
             return toBoolean(left) || toBoolean(right);
         case '==':
-            return toEquatable(left) == toEquatable(right);
+            return isLooseEqual(left, right);
         case '!=':
-            return toEquatable(left) != toEquatable(right);
+            return !isLooseEqual(left, right);
         case '<':
         case '<=':
         case '>':
