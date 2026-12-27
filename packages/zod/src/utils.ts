@@ -686,8 +686,9 @@ function isLooseEqual(a: unknown, b: unknown) {
 
 /**
  * Tells whether two values are the same, for list membership (`has`, `in` and the like). Two dates
- * are the same when their timestamps are, and a number and a bigint when their numeric values are
- * (a BigInt default comes as a number); other values use strict equality.
+ * are the same when their timestamps are, a number and a bigint when their numeric values are (a
+ * BigInt default comes as a number), and a decimal and a number or another decimal when their
+ * decimal values are (a Decimal default comes as a number); other values use strict equality.
  */
 function isSameValue(a: unknown, b: unknown) {
     a = absentAsNull(a);
@@ -698,7 +699,14 @@ function isSameValue(a: unknown, b: unknown) {
     if ((typeof a === 'bigint' && typeof b === 'number') || (typeof a === 'number' && typeof b === 'bigint')) {
         return a == b;
     }
+    if (isDecimalOperand(a) && isDecimalOperand(b) && (Decimal.isDecimal(a) || Decimal.isDecimal(b))) {
+        return new Decimal(a).equals(b);
+    }
     return a === b;
+}
+
+function isDecimalOperand(value: unknown): value is Decimal | number {
+    return Decimal.isDecimal(value) || typeof value === 'number';
 }
 
 function evalBinary(data: any, expr: BinaryExpression) {

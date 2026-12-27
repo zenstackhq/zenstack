@@ -1,4 +1,5 @@
 import { createTestClient, getTestDbProvider, loadSchemaWithError } from '@zenstackhq/testtools';
+import Decimal from 'decimal.js';
 import { describe, expect, it } from 'vitest';
 
 describe('Custom validation tests', () => {
@@ -626,5 +627,28 @@ model Log {
         await expect(db.log.create({ data: { dates: [new Date(0)] } })).resolves.toMatchObject({
             dates: [new Date(0)],
         });
+    });
+
+    // list types are only supported on PostgreSQL
+    it.skipIf(getTestDbProvider() !== 'postgresql')('compares Decimal list items by value', async () => {
+        const db = await createTestClient(
+            `
+model Bag {
+    id     Int       @id @default(autoincrement())
+    values Decimal[] @default([1])
+    target Decimal
+
+    @@validate(has(values, target), 'values must include target')
+}
+`,
+            // $pushSchema cannot create a Decimal list column with a default
+            { usePrismaPush: true },
+        );
+        await expect(db.bag.create({ data: { target: new Decimal(1) } })).resolves.toMatchObject({
+            target: new Decimal(1),
+        });
+        await expect(db.bag.create({ data: { target: new Decimal('1.5') } })).toBeRejectedByValidation([
+            'values must include target',
+        ]);
     });
 });
