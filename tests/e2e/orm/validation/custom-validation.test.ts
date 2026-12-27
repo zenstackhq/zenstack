@@ -1,4 +1,4 @@
-import { createTestClient, loadSchemaWithError } from '@zenstackhq/testtools';
+import { createTestClient, getTestDbProvider, loadSchemaWithError } from '@zenstackhq/testtools';
 import { describe, expect, it } from 'vitest';
 
 describe('Custom validation tests', () => {
@@ -474,5 +474,84 @@ model Period {
         await expect(
             db.period.create({ data: { end: new Date('2023-01-01T00:00:00.000Z') } }),
         ).toBeRejectedByValidation(['start must be before end']);
+    });
+
+    it('compares a DateTime default with an equal date by timestamp', async () => {
+        const db = await createTestClient(`
+model Slot {
+    id Int      @id @default(autoincrement())
+    a  DateTime @default("2024-01-01T00:00:00.000Z")
+    b  DateTime
+
+    @@validate(a == b, 'a must equal b')
+}
+`);
+        await expect(db.slot.create({ data: { b: new Date('2024-01-01T00:00:00.000Z') } })).resolves.toMatchObject({
+            b: new Date('2024-01-01T00:00:00.000Z'),
+        });
+        await expect(db.slot.create({ data: { b: new Date('2025-01-01T00:00:00.000Z') } })).toBeRejectedByValidation([
+            'a must equal b',
+        ]);
+    });
+
+    // MySQL schema push does not map the default of a primitive type's field to its base type
+    it.skipIf(getTestDbProvider() === 'mysql')(
+        'reads a default of a primitive type as the value of its base type',
+        async () => {
+            const db = await createTestClient(`
+type MyDate with DateTime {
+    this DateTime
+}
+
+model Period {
+    id    Int    @id @default(autoincrement())
+    start MyDate @default("2024-01-01T00:00:00.000Z")
+    end   DateTime
+
+    @@validate(start < end, 'start must be before end')
+}
+`);
+            await expect(
+                db.period.create({ data: { end: new Date('2025-01-01T00:00:00.000Z') } }),
+            ).resolves.toMatchObject({ start: new Date('2024-01-01T00:00:00.000Z') });
+            await expect(
+                db.period.create({ data: { end: new Date('2023-01-01T00:00:00.000Z') } }),
+            ).toBeRejectedByValidation(['start must be before end']);
+        },
+    );
+
+    // MySQL does not allow a default on a JSON column, and see above
+    it.skipIf(getTestDbProvider() === 'mysql')('reads a default of a Json-based type as parsed JSON', async () => {
+        const db = await createTestClient(`
+type MyJson with Json {
+    this Json
+}
+
+model Flag {
+    id Int    @id @default(autoincrement())
+    a  MyJson @default("false")
+    b  Json
+
+    @@validate(a == b, 'a must equal b')
+}
+`);
+        await expect(db.flag.create({ data: { b: false } })).resolves.toMatchObject({ a: false, b: false });
+        await expect(db.flag.create({ data: { b: true } })).toBeRejectedByValidation(['a must equal b']);
+    });
+
+    it('does not read the default of an @updatedAt field', async () => {
+        const db = await createTestClient(`
+model Record {
+    id    Int      @id @default(autoincrement())
+    stamp DateTime @default("2000-01-01T00:00:00.000Z") @updatedAt
+    end   DateTime
+
+    @@validate(!(end < stamp), 'stamp must not be after end')
+}
+`);
+        // the create stores the current time in stamp, which is after end
+        await expect(
+            db.record.create({ data: { end: new Date('2005-01-01T00:00:00.000Z') } }),
+        ).toBeRejectedByValidation(['stamp must not be after end']);
     });
 });

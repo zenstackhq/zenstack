@@ -989,7 +989,10 @@ export abstract class BaseOperationHandler<Schema extends SchemaDef> {
                     values[field] = this.dialect.transformInput(new Date(), 'DateTime', false, fieldDef);
                 } else if (fieldDef?.default !== undefined) {
                     let value = fieldDef.default;
-                    if (fieldDef.type === 'Json') {
+                    const baseType = isPrimitiveTypeDef(this.schema, fieldDef.type)
+                        ? this.schema.typeDefs![fieldDef.type]!.base!
+                        : fieldDef.type;
+                    if (baseType === 'Json') {
                         // Schema uses JSON string for default value of Json fields
                         if (fieldDef.array && Array.isArray(value)) {
                             value = value.map((v) => (typeof v === 'string' ? JSON.parse(v) : v));

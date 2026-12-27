@@ -5,6 +5,7 @@ import {
     type CallExpression,
     type Expression,
     type FieldDef,
+    type TypeDefDef,
     type FieldExpression,
     type MemberExpression,
     type UnaryExpression,
@@ -523,21 +524,29 @@ type CreateDefaults = {
 
 /**
  * Returns the literal default value of each field that has one, as the create stores it: a Json
- * default (a JSON string in the schema) is parsed, and a DateTime default becomes a `Date`. A
- * default that the ORM or the database generates, such as `autoincrement()` or `now()`, is not a
- * literal and is left out.
+ * default (a JSON string in the schema) is parsed, and a DateTime default becomes a `Date`. A field
+ * of a primitive type (`type MyDate with DateTime`) is decoded by the type's base, which `typeDefs`
+ * gives. A default that the ORM or the database generates, such as `autoincrement()` or `now()`, is
+ * not a literal and is left out, and so is the default of an `@updatedAt` field, which the create
+ * fills with the current time instead.
  */
-export function getLiteralDefaults(fields: Record<string, FieldDef>) {
+export function getLiteralDefaults(fields: Record<string, FieldDef>, typeDefs?: Record<string, TypeDefDef>) {
     const result: Record<string, unknown> = {};
     for (const [name, fieldDef] of Object.entries(fields)) {
         const value = fieldDef.default;
-        if (value === undefined || value === null || (typeof value === 'object' && !Array.isArray(value))) {
+        if (
+            fieldDef.updatedAt ||
+            value === undefined ||
+            value === null ||
+            (typeof value === 'object' && !Array.isArray(value))
+        ) {
             continue;
         }
+        const type = typeDefs?.[fieldDef.type]?.base ?? fieldDef.type;
         try {
             result[name] = Array.isArray(value)
-                ? value.map((item) => decodeDefault(fieldDef, item))
-                : decodeDefault(fieldDef, value);
+                ? value.map((item) => decodeDefault(type, item))
+                : decodeDefault(type, value);
         } catch {
             // a default that cannot be decoded is left out and reads as missing
         }
@@ -545,14 +554,14 @@ export function getLiteralDefaults(fields: Record<string, FieldDef>) {
     return result;
 }
 
-function decodeDefault(fieldDef: FieldDef, value: unknown) {
+function decodeDefault(type: string, value: unknown) {
     if (typeof value !== 'string') {
         return value;
     }
-    if (fieldDef.type === 'Json') {
+    if (type === 'Json') {
         return JSON.parse(value);
     }
-    if (fieldDef.type === 'DateTime') {
+    if (type === 'DateTime') {
         const date = new Date(value);
         if (isNaN(date.getTime())) {
             throw new Error(`invalid DateTime default: ${value}`);
@@ -649,6 +658,18 @@ function evalUnary(data: any, expr: UnaryExpression) {
     }
 }
 
+/**
+ * Reads a value for an equality check. ABSENT counts as null, since an absent optional field and an
+ * explicit null are semantically equivalent, and a `Date` counts as its timestamp, so two equal
+ * dates are equal although they are different objects.
+ */
+function toEquatable(value: unknown) {
+    if (value === ABSENT) {
+        return null;
+    }
+    return value instanceof Date ? value.getTime() : value;
+}
+
 function evalBinary(data: any, expr: BinaryExpression) {
     const left = evalExpression(data, expr.left);
     const right = evalExpression(data, expr.right);
@@ -658,11 +679,9 @@ function evalBinary(data: any, expr: BinaryExpression) {
         case '||':
             return toBoolean(left) || toBoolean(right);
         case '==':
-            // Treat ABSENT the same as null for equality checks — an absent
-            // optional field and an explicit null are semantically equivalent.
-            return (left === ABSENT ? null : left) == (right === ABSENT ? null : right);
+            return toEquatable(left) == toEquatable(right);
         case '!=':
-            return (left === ABSENT ? null : left) != (right === ABSENT ? null : right);
+            return toEquatable(left) != toEquatable(right);
         case '<':
         case '<=':
         case '>':

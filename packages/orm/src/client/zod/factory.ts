@@ -1782,7 +1782,7 @@ export class ZodSchemaFactory<
         // parent of a nested create supplies (`withoutFields`) gets no default
         const validationOptions = {
             defaults: Object.fromEntries(
-                Object.entries(ZodUtils.getLiteralDefaults(modelDef.fields)).filter(
+                Object.entries(ZodUtils.getLiteralDefaults(modelDef.fields, this.schema.typeDefs)).filter(
                     ([field]) => !withoutFields.includes(field),
                 ),
             ),
