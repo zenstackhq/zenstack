@@ -1778,11 +1778,23 @@ export class ZodSchemaFactory<
             }
         });
 
+        // a field the create leaves out gets its default, so rules read the default
+        const validationOptions = { defaults: ZodUtils.getLiteralDefaults(modelDef.fields) };
         const uncheckedCreateSchema = this.extraValidationsEnabled
-            ? ZodUtils.addCustomValidation(z.strictObject(uncheckedVariantFields), modelDef.attributes)
+            ? ZodUtils.addCustomValidation(
+                  z.strictObject(uncheckedVariantFields),
+                  modelDef.attributes,
+                  undefined,
+                  validationOptions,
+              )
             : z.strictObject(uncheckedVariantFields);
         const checkedCreateSchema = this.extraValidationsEnabled
-            ? ZodUtils.addCustomValidation(z.strictObject(checkedVariantFields), modelDef.attributes)
+            ? ZodUtils.addCustomValidation(
+                  z.strictObject(checkedVariantFields),
+                  modelDef.attributes,
+                  undefined,
+                  validationOptions,
+              )
             : z.strictObject(checkedVariantFields);
 
         const result = !hasRelation

@@ -4,6 +4,7 @@ import {
     type BinaryExpression,
     type CallExpression,
     type Expression,
+    type FieldDef,
     type FieldExpression,
     type MemberExpression,
     type UnaryExpression,
@@ -360,6 +361,9 @@ export function collectFieldRefs(expr: Expression): Set<string> {
  * the fields it changes. A rule is then skipped for data that sends none of
  * the fields it references: the update cannot change the rule's result.
  *
+ * Pass `options.defaults` when the data is a create payload: a field the data
+ * leaves out is then read as its default value, which the stored row will hold.
+ *
  * Note: `@@validate` conditions are restricted by the ZModel compiler to
  * scalar fields of the same model only — relation fields are a compile error.
  * A flat field-name set is therefore sufficient.
@@ -380,6 +384,11 @@ export function addCustomValidation(
          * only a nested `update`, which cannot change them.
          */
         relationForeignKeys?: Record<string, readonly string[]>;
+        /**
+         * Values to read for fields the data leaves out, as the database fills them on create.
+         * See {@link getLiteralDefaults}.
+         */
+        defaults?: Record<string, unknown>;
     },
 ): z.ZodSchema {
     const attrs = attributes?.filter((a) => a.name === '@@validate');
@@ -414,6 +423,7 @@ export function addCustomValidation(
             message,
             path,
             options?.partial ? partialTriggers(expr, options.relationForeignKeys) : undefined,
+            options?.defaults,
         );
     }
     return result;
@@ -482,6 +492,7 @@ function applyValidation(
     message: string | undefined,
     path: string[] | undefined,
     triggers: PartialTriggers | undefined,
+    defaults: Record<string, unknown> | undefined,
 ) {
     const options: Parameters<typeof schema.refine>[1] = {};
     if (message) {
@@ -494,8 +505,39 @@ function applyValidation(
         if (triggers && !partialDataTriggersRule(data, triggers)) {
             return true;
         }
-        return Boolean(evalExpression(data, expr));
+        return Boolean(evalExpression(withDefaults(data, defaults), expr));
     }, options);
+}
+
+/**
+ * Returns the literal default value of each field that has one. A default that the ORM or the
+ * database generates, such as `autoincrement()` or `now()`, is not a literal and is left out.
+ */
+export function getLiteralDefaults(fields: Record<string, FieldDef>) {
+    const result: Record<string, unknown> = {};
+    for (const [name, fieldDef] of Object.entries(fields)) {
+        const value = fieldDef.default;
+        if (value !== undefined && value !== null && (typeof value !== 'object' || Array.isArray(value))) {
+            result[name] = value;
+        }
+    }
+    return result;
+}
+
+/**
+ * Fills the fields that `data` leaves out with their values from `defaults`.
+ */
+function withDefaults(data: unknown, defaults: Record<string, unknown> | undefined) {
+    if (!defaults || typeof data !== 'object' || data === null) {
+        return data;
+    }
+    const result: Record<string, unknown> = { ...data };
+    for (const [field, value] of Object.entries(defaults)) {
+        if (result[field] === undefined) {
+            result[field] = value;
+        }
+    }
+    return result;
 }
 
 function evalExpression(data: any, expr: Expression): unknown {
