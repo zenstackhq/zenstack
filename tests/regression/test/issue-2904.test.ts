@@ -228,39 +228,4 @@ model Item {
         ]);
         await expect(db.item.updateMany({ data: { name: 'b' } })).toBeRejectedByValidation(['items are read-only']);
     });
-
-    it('reads a field a create leaves out as its default in a rule', async () => {
-        const db = await createTestClient(`
-model Doc {
-    id       Int     @id @default(autoincrement())
-    name     String?
-    approved Boolean @default(true)
-
-    @@validate(approved || name != null, 'needs a name unless approved')
-}
-
-model Note {
-    id       Int     @id @default(autoincrement())
-    name     String?
-    archived Boolean @default(true)
-
-    @@validate(!archived || name != null, 'an archived note needs a name')
-}
-
-model Draft {
-    id       Int     @id @default(autoincrement())
-    name     String?
-    approved Boolean @default(false)
-
-    @@validate(approved || name != null, 'a draft needs a name unless approved')
-}
-`);
-        await expect(db.doc.create({ data: {} })).resolves.toMatchObject({ approved: true, name: null });
-        await expect(db.note.create({ data: {} })).toBeRejectedByValidation(['an archived note needs a name']);
-        await expect(db.note.create({ data: { archived: false } })).resolves.toMatchObject({ archived: false });
-        await expect(db.draft.create({ data: {} })).toBeRejectedByValidation(['a draft needs a name unless approved']);
-        await expect(db.draft.createMany({ data: [{}] })).toBeRejectedByValidation([
-            'a draft needs a name unless approved',
-        ]);
-    });
 });

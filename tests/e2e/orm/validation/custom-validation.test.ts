@@ -353,4 +353,65 @@ describe('Custom validation tests', () => {
             'second argument must be a string literal',
         );
     });
+
+    it('reads a field a create leaves out as its default', async () => {
+        const db = await createTestClient(`
+model Doc {
+    id       Int     @id @default(autoincrement())
+    name     String?
+    approved Boolean @default(true)
+
+    @@validate(this.approved || this.name != null, 'needs a name unless approved')
+}
+
+model Draft {
+    id       Int     @id @default(autoincrement())
+    name     String?
+    approved Boolean @default(false)
+
+    @@validate(approved || name != null, 'a draft needs a name unless approved')
+}
+
+model Note {
+    id       Int     @id @default(autoincrement())
+    name     String?
+    archived Boolean @default(true)
+
+    @@validate(!archived || name != null, 'an archived note needs a name')
+}
+
+model Counter {
+    id    Int @id @default(autoincrement())
+    count Int @default(0)
+
+    @@validate(count > 0, 'count must be positive')
+}
+`);
+        await expect(db.doc.create({ data: {} })).resolves.toMatchObject({ approved: true, name: null });
+
+        await expect(db.draft.create({ data: {} })).toBeRejectedByValidation(['a draft needs a name unless approved']);
+        await expect(db.draft.createMany({ data: [{}] })).toBeRejectedByValidation([
+            'a draft needs a name unless approved',
+        ]);
+        await expect(db.draft.create({ data: { approved: true } })).resolves.toMatchObject({ approved: true });
+
+        await expect(db.note.create({ data: {} })).toBeRejectedByValidation(['an archived note needs a name']);
+        await expect(db.note.create({ data: { archived: false } })).resolves.toMatchObject({ archived: false });
+
+        await expect(db.counter.create({ data: {} })).toBeRejectedByValidation(['count must be positive']);
+        await expect(db.counter.create({ data: { count: 1 } })).resolves.toMatchObject({ count: 1 });
+    });
+
+    it('reads a generated default a create leaves out as missing', async () => {
+        const db = await createTestClient(`
+model Event {
+    id        Int      @id @default(autoincrement())
+    name      String?
+    createdAt DateTime @default(now())
+
+    @@validate(createdAt == null || name != null, 'needs a name')
+}
+`);
+        await expect(db.event.create({ data: {} })).resolves.toMatchObject({ name: null });
+    });
 });
