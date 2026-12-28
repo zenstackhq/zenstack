@@ -929,7 +929,7 @@ function createModelCrudHandler(
                     const _proceed = proceed;
                     proceed = (_args: unknown) => {
                         const ctx: any = {
-                            client,
+                            client: txClient ?? client,
                             model,
                             operation: nominalOperation,
                             // reflect the latest override if provided
