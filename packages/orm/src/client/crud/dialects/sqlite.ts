@@ -113,7 +113,7 @@ export class SqliteCrudDialect<Schema extends SchemaDef> extends BaseCrudDialect
                 case 'Decimal':
                     return value !== null ? value.toString() : value;
                 case 'Bytes':
-                    return Buffer.from(value as Uint8Array);
+                    return value !== null ? Buffer.from(value as Uint8Array) : value;
                 default:
                     return value;
             }

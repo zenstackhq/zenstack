@@ -39,4 +39,23 @@ model Item {
         ]);
         await expect(db.item.count({ where: { flag: { not: { equals: null } } } })).resolves.toBe(2);
     });
+
+    it('stores and filters null in an optional Bytes field', async () => {
+        const db = await createTestClient(`
+model Item {
+    id   Int    @id @default(autoincrement())
+    data Bytes?
+}
+        `);
+
+        const item = await db.item.create({ data: { data: new Uint8Array([1, 2]) } });
+        await expect(db.item.update({ where: { id: item.id }, data: { data: null } })).resolves.toMatchObject({
+            data: null,
+        });
+        await expect(db.item.create({ data: { data: null } })).resolves.toMatchObject({ data: null });
+        await db.item.create({ data: { data: new Uint8Array([3]) } });
+
+        await expect(db.item.count({ where: { data: { equals: null } } })).resolves.toBe(2);
+        await expect(db.item.count()).resolves.toBe(3);
+    });
 });
