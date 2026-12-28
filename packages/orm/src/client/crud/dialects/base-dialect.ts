@@ -21,6 +21,7 @@ import type {
     DateTimeFilter,
     FindArgs,
     OrderBy,
+    NullsOrder,
     SortOrder,
     StringFilter,
 } from '../../crud-types';
@@ -195,8 +196,18 @@ export abstract class BaseCrudDialect<Schema extends SchemaDef> {
         // Some dialects (e.g., postgres) requires DISTINCT ON expressions to match the leftmost ORDER BY expressions.
         // Prepend distinct fields only when the user-supplied orderBy doesn't already satisfy this.
         let effectiveOrderBy = args.orderBy;
+        if (args.cursor) {
+            // Use the same effective key sequence for ORDER BY and the cursor
+            // predicate, including when optional keys were all omitted.
+            const keys = ensureArray(args.orderBy ?? []).flatMap((item) =>
+                Object.entries(item)
+                    .filter(([, value]) => value !== undefined)
+                    .map(([key, value]) => ({ [key]: value })),
+            );
+            effectiveOrderBy = (keys.length ? keys : makeDefaultOrderBy(this.schema, model)) as typeof args.orderBy;
+        }
         if (distinctFields.length > 0 && this.supportsDistinctOn) {
-            const existingOrderBy = enumerate(args.orderBy).filter((o) => Object.keys(o as object).length > 0);
+            const existingOrderBy = enumerate(effectiveOrderBy).filter((o) => Object.keys(o as object).length > 0);
             const alreadySatisfied = distinctFields.every(
                 (f, i) => i < existingOrderBy.length && Object.keys(existingOrderBy[i] as object)[0] === f,
             );
@@ -320,9 +331,9 @@ export abstract class BaseCrudDialect<Schema extends SchemaDef> {
         negateOrderBy: boolean,
         modelAlias: string,
     ) {
-        const _orderBy = orderBy ?? makeDefaultOrderBy(this.schema, model);
-
-        const orderByItems = ensureArray(_orderBy).flatMap((obj) => Object.entries<SortOrder>(obj));
+        const orderByItems = ensureArray(orderBy ?? []).flatMap((obj) =>
+            Object.entries<SortOrder | { sort: SortOrder; nulls?: NullsOrder }>(obj),
+        );
 
         const subQueryAlias = `${model}$cursor$sub`;
         const cursorFilter = this.buildFilter(model, subQueryAlias, cursor);
@@ -335,22 +346,45 @@ export abstract class BaseCrudDialect<Schema extends SchemaDef> {
 
             for (let j = 0; j <= i; j++) {
                 const [field, order] = orderByItems[j]!;
-                const _order = negateOrderBy ? (order === 'asc' ? 'desc' : 'asc') : order;
-                const op = j === i ? (_order === 'asc' ? '>=' : '<=') : '=';
+                // A tie on a prefix must be decided by the next key. Only the full tuple includes the cursor.
+                const sort = typeof order === 'string' ? order : order.sort;
+                const nulls = typeof order === 'object' ? order.nulls : undefined;
+                const ascending = this.negateSort(sort, negateOrderBy) === 'asc';
+                const inclusive = i === orderByItems.length - 1;
+                const op = j < i ? '=' : ascending ? (inclusive ? '>=' : '>') : inclusive ? '<=' : '<';
                 // Fields inherited from a delegate base live on the base table, which is
                 // joined under `delegateJoinAlias`. See buildSelectModel/buildDelegateJoin.
                 const fieldDef = requireField(this.schema, model, field);
                 const outerAlias = this.delegateFieldAlias(model, modelAlias, fieldDef);
                 const subSelectAlias = this.delegateFieldAlias(model, subQueryAlias, fieldDef);
-                andFilters.push(
-                    this.eb(
-                        this.eb.ref(`${outerAlias}.${field}`),
-                        op,
-                        this.buildSelectModel(model, subQueryAlias)
-                            .select(`${subSelectAlias}.${field}`)
-                            .where(cursorFilter),
-                    ),
-                );
+                const value = this.eb.ref(`${outerAlias}.${field}`);
+                const cursorField = `${subSelectAlias}.${field}`;
+                const cursorRow = this.buildSelectModel(model, subQueryAlias).select(cursorField).where(cursorFilter);
+                const comparison = this.eb(value, op, cursorRow);
+                if (!fieldDef.optional) {
+                    andFilters.push(comparison);
+                    continue;
+                }
+
+                // EXISTS distinguishes a NULL sort key from a missing cursor row.
+                const alternatives = [comparison];
+                const rowNull = this.eb(value, 'is', null);
+                const cursorNull = this.eb.exists(cursorRow.where(cursorField, 'is', null));
+                if (j < i || inclusive) {
+                    alternatives.push(this.eb.and([rowNull, cursorNull]));
+                }
+                if (j === i) {
+                    // PostgreSQL sorts NULL high, SQLite and MySQL sort it low.
+                    const nullsFirst = nulls
+                        ? this.negateNulls(nulls, negateOrderBy) === 'first'
+                        : ascending !== (this.provider === 'postgresql');
+                    alternatives.push(
+                        nullsFirst
+                            ? this.eb.and([this.eb(value, 'is not', null), cursorNull])
+                            : this.eb.and([rowNull, this.eb.exists(cursorRow.where(cursorField, 'is not', null))]),
+                    );
+                }
+                andFilters.push(this.eb.or(alternatives));
             }
 
             filters.push(this.eb.and(andFilters));
@@ -1339,7 +1373,7 @@ export abstract class BaseCrudDialect<Schema extends SchemaDef> {
         if (typeof value === 'object' && 'sort' in value && (value.sort === 'asc' || value.sort === 'desc')) {
             const sort = this.negateSort(value.sort, negated);
             if (value.nulls === 'first' || value.nulls === 'last') {
-                return this.buildOrderByField(query, fieldRef, sort, value.nulls);
+                return this.buildOrderByField(query, fieldRef, sort, this.negateNulls(value.nulls, negated));
             } else {
                 return query.orderBy(fieldRef, sort);
             }
@@ -1681,6 +1715,10 @@ export abstract class BaseCrudDialect<Schema extends SchemaDef> {
     // #endregion
 
     // #region utils
+
+    private negateNulls(nulls: NullsOrder, negated: boolean): NullsOrder {
+        return negated ? (nulls === 'first' ? 'last' : 'first') : nulls;
+    }
 
     protected negateSort(sort: SortOrder, negated: boolean) {
         return negated ? (sort === 'asc' ? 'desc' : 'asc') : sort;
