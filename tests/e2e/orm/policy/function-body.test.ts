@@ -1238,11 +1238,8 @@ describe('functions implemented in ZModel', () => {
         expect(forwarded).toBe('Doc');
         // owned by the user
         await expect(authDb.doc.updateMany({ data: { meta: { level: 2 } } })).resolves.toEqual({ count: 3 });
-        // with an owner, whose documents are rows (MySQL can't read the table being deleted from in a
-        // subquery: https://github.com/zenstackhq/zenstack/issues/2989)
-        if (getTestDbProvider() !== 'mysql') {
-            await expect(authDb.doc.deleteMany()).resolves.toEqual({ count: 3 });
-        }
+        // with an owner, whose documents are rows
+        await expect(authDb.doc.deleteMany()).resolves.toEqual({ count: 3 });
     });
 });
 
