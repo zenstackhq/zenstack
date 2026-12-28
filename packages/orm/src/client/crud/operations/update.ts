@@ -115,18 +115,7 @@ export class UpdateOperationHandler<Schema extends SchemaDef> extends BaseOperat
                 );
 
                 if (needReadBack) {
-                    const readBackResult = await this.read(
-                        tx,
-                        this.model,
-                        {
-                            select: args.select,
-                            omit: args.omit,
-                            where: {
-                                OR: updateResult.map((item) => getIdValues(this.schema, this.model, item) as any),
-                            },
-                        } as any, // TODO: fix type
-                    );
-
+                    const readBackResult = await this.readBackMany(tx, this.model, updateResult, args);
                     return { readBackResult, updateResult };
                 } else {
                     return { readBackResult: updateResult, updateResult };

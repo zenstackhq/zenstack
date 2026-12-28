@@ -78,6 +78,12 @@ const DELETE_ID_BATCH_SIZE = 1000;
  */
 const DELETE_COMPOUND_ID_BATCH_SIZE = 100;
 
+/**
+ * Maximum number of rows read back in a single statement after a mutation. The rows are matched with
+ * one `OR` branch each, and SQLite allows an expression depth of 1,000.
+ */
+const READ_BACK_BATCH_SIZE = 500;
+
 // context for nested relation operations
 export type FromRelationContext = {
     // the model where the relation field is defined
@@ -229,6 +235,20 @@ export abstract class BaseOperationHandler<Schema extends SchemaDef> {
     protected async readUnique(kysely: AnyKysely, model: string, args: FindArgs<Schema, GetModels<Schema>, any, true>) {
         const result = await this.read(kysely, model, { ...args, take: 1 });
         return result[0] ?? null;
+    }
+
+    protected async readBackMany(kysely: AnyKysely, model: string, rows: any[], args: any) {
+        const result: any[] = [];
+        for (let i = 0; i < rows.length; i += READ_BACK_BATCH_SIZE) {
+            const batch = rows.slice(i, i + READ_BACK_BATCH_SIZE);
+            const batchResult = await this.read(kysely, model, {
+                select: args.select,
+                omit: args.omit,
+                where: { OR: batch.map((row) => getIdValues(this.schema, model, row)) },
+            } as any);
+            result.push(...batchResult);
+        }
+        return result;
     }
 
     private buildFieldSelection(

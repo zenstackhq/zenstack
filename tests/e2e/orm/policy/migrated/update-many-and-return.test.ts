@@ -126,4 +126,34 @@ describe('Policy updateManyAndReturn tests', () => {
         // check posts are updated
         await expect(rawDb.post.findMany({ where: { title: 'foo' } })).resolves.toHaveLength(2);
     });
+
+    it('reads back every row of a large update', async () => {
+        const db = await createPolicyTestClient(
+            `
+        model Foo {
+            id Int @id
+            x  Int
+
+            @@allow('create,update', true)
+            @@allow('read', x == 0 || id < 1200)
+        }
+        `,
+        );
+
+        if (db.$schema.provider.type === 'mysql') {
+            // skip mysql as it doesn't support updateManyAndReturn
+            return;
+        }
+
+        const ids = Array.from({ length: 1200 }, (_, i) => i + 1);
+        await db.$unuseAll().foo.createMany({ data: ids.map((id) => ({ id, x: 1 })) });
+
+        const r = await db.foo.updateManyAndReturn({ data: { x: 0 } });
+        expect(r.map((row: any) => row.id).sort((a: number, b: number) => a - b)).toEqual(ids);
+
+        // only the last row can't be read back
+        await expect(db.foo.updateManyAndReturn({ data: { x: 1 } })).toBeRejectedByPolicy([
+            'result is not allowed to be read back',
+        ]);
+    });
 });

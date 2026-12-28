@@ -100,4 +100,27 @@ describe('createManyAndReturn tests', () => {
         // check posts are created
         await expect(rawDb.post.findMany()).resolves.toHaveLength(2);
     });
+
+    it('reads back every row of a large create', async () => {
+        const db = await createPolicyTestClient(
+            `
+        model Foo {
+            id Int @id
+            x  Int
+
+            @@allow('create', true)
+            @@allow('read', x == 0)
+        }
+        `,
+        );
+
+        if (db.$schema.provider.type === 'mysql') {
+            // MySQL does not support createManyAndReturn
+            return;
+        }
+
+        const ids = Array.from({ length: 1200 }, (_, i) => i + 1);
+        const r = await db.foo.createManyAndReturn({ data: ids.map((id) => ({ id, x: 0 })) });
+        expect(r.map((row: any) => row.id).sort((a: number, b: number) => a - b)).toEqual(ids);
+    });
 });
