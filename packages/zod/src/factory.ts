@@ -488,7 +488,8 @@ class SchemaFactory<Schema extends SchemaDef> {
             fields[fieldName] = this.applyDescription(this.makeScalarFieldSchema(fieldDef), fieldDef.attributes);
         }
 
-        const shape = z.strictObject(fields);
+        const func = typeDef.strict ? z.strictObject : z.looseObject;
+        const shape = func(fields);
         return this.applyDescription(
             addCustomValidation(shape, typeDef.attributes),
             typeDef.attributes,
