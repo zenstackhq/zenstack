@@ -1077,7 +1077,7 @@ export class ZodSchemaFactory<
         const components = this.makeCommonPrimitiveFilterComponents(
             baseSchema,
             optional,
-            () => z.instanceof(Uint8Array),
+            () => z.lazy(() => this.makeBytesFilterSchema(optional, withAggregations, allowedFilterKinds)),
             ['equals', 'in', 'notIn', 'not'],
             withAggregations ? ['_count', '_min', '_max'] : undefined,
             allowedFilterKinds,

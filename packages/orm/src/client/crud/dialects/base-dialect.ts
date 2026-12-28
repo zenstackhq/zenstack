@@ -946,7 +946,9 @@ export abstract class BaseCrudDialect<Schema extends SchemaDef> {
             if (value === undefined) {
                 continue;
             }
-            const rhs = Array.isArray(value) ? value.map(getRhs) : getRhs(value);
+            // `not` and aggregations take a nested filter, which is not a value to transform
+            const takesNestedFilter = op === 'not' || (AggregateOperators as readonly string[]).includes(op);
+            const rhs = takesNestedFilter ? undefined : Array.isArray(value) ? value.map(getRhs) : getRhs(value);
             const condition = match(op)
                 .with('equals', () => (rhs === null ? this.eb(lhs, 'is', null) : this.eb(lhs, '=', rhs)))
                 .with('in', () => {

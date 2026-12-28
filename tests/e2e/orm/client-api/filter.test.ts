@@ -877,5 +877,37 @@ describe('Client filter tests ', () => {
         });
     });
 
-    // TODO: filter for bigint, decimal, bytes
+    it('supports bytes filters', async () => {
+        const db = await createTestClient(`
+model Item {
+    id   Int   @id @default(autoincrement())
+    data Bytes
+}
+        `);
+
+        try {
+            await db.item.createMany({
+                data: [{ data: new Uint8Array([1]) }, { data: new Uint8Array([2]) }, { data: new Uint8Array([3]) }],
+            });
+
+            await expect(db.item.count({ where: { data: new Uint8Array([1]) } })).resolves.toBe(1);
+            await expect(db.item.count({ where: { data: { equals: new Uint8Array([2]) } } })).resolves.toBe(1);
+            await expect(
+                db.item.count({ where: { data: { in: [new Uint8Array([1]), new Uint8Array([2])] } } }),
+            ).resolves.toBe(2);
+            await expect(db.item.count({ where: { data: { notIn: [new Uint8Array([1])] } } })).resolves.toBe(2);
+
+            // `not` takes a value or a nested filter
+            await expect(db.item.count({ where: { data: { not: new Uint8Array([1]) } } })).resolves.toBe(2);
+            await expect(db.item.count({ where: { data: { not: { equals: new Uint8Array([1]) } } } })).resolves.toBe(2);
+            await expect(
+                db.item.count({ where: { data: { not: { in: [new Uint8Array([1]), new Uint8Array([2])] } } } }),
+            ).resolves.toBe(1);
+            await expect(db.item.count({ where: { data: { not: { not: new Uint8Array([1]) } } } })).resolves.toBe(1);
+        } finally {
+            await db.$disconnect();
+        }
+    });
+
+    // TODO: filter for bigint, decimal
 });
