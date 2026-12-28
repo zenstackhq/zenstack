@@ -353,4 +353,30 @@ describe('Custom validation tests', () => {
             'second argument must be a string literal',
         );
     });
+
+    it('skips `in` rules for omitted fields', async () => {
+        const db = await createTestClient(
+            `
+        enum Plan {
+            FREE
+            PRO
+        }
+
+        model Account {
+            id Int @id @default(autoincrement())
+            currency String @default('USD')
+            plan String @default('FREE')
+
+            @@validate(currency in ['USD', 'EUR'], 'unsupported currency')
+            @@validate(plan in Plan, 'unsupported plan')
+        }
+        `,
+        );
+
+        await expect(db.account.create({ data: {} })).resolves.toMatchObject({ currency: 'USD', plan: 'FREE' });
+        await expect(db.account.create({ data: { currency: 'GBP' } })).toBeRejectedByValidation([
+            'unsupported currency',
+        ]);
+        await expect(db.account.create({ data: { plan: 'MAX' } })).toBeRejectedByValidation(['unsupported plan']);
+    });
 });
