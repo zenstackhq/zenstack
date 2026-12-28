@@ -2343,11 +2343,12 @@ export class RestApiHandler<Schema extends SchemaDef = SchemaDef> implements Api
 
             // turn filter into a nested query object
 
-            const item: any = {};
-            let curr = item;
-            let currType = typeInfo;
-
+            // a repeated parameter yields one filter per value
             for (const filterValue of enumerate(value)) {
+                const item: any = {};
+                let curr = item;
+                let currType = typeInfo;
+
                 for (let i = 0; i < filterKeys.length; i++) {
                     // extract filter operation from (optional) trailing $op
                     let filterKey = filterKeys[i]!;
