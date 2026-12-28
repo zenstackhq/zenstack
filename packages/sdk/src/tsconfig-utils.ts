@@ -1,5 +1,6 @@
+import fs from 'node:fs';
 import path from 'node:path';
-import * as ts from 'typescript';
+import { API, ModuleKind, ModuleResolutionKind } from 'typescript/async';
 
 /**
  * Detects the file extension that should be appended to relative imports in
@@ -12,30 +13,33 @@ import * as ts from 'typescript';
  * imports are the idiomatic, maximally-compatible form) or when no tsconfig is
  * found.
  */
-export function detectImportFileExtension(fromDir: string): string | undefined {
-    const configPath = ts.findConfigFile(fromDir, ts.sys.fileExists, 'tsconfig.json');
+export async function detectImportFileExtension(fromDir: string): Promise<string | undefined> {
+    const configPath = findConfigFile(fromDir);
     if (!configPath) {
         return undefined;
     }
 
-    const configFile = ts.readConfigFile(configPath, ts.sys.readFile);
-    if (configFile.error) {
-        return undefined;
-    }
-
     // resolve `extends` chains and module/moduleResolution defaults
-    const parsed = ts.parseJsonConfigFileContent(configFile.config, ts.sys, path.dirname(configPath));
+    const api = new API();
+    let options;
+    try {
+        options = (await api.parseConfigFile(configPath)).options;
+    } catch {
+        return undefined;
+    } finally {
+        await api.close();
+    }
 
     // Prefer an explicit `moduleResolution`; when it's omitted, TypeScript derives
     // it from `module`, so fall back to inspecting the module kind ourselves.
-    let moduleResolution = parsed.options.moduleResolution;
+    let moduleResolution = options.moduleResolution;
     if (moduleResolution === undefined) {
-        switch (parsed.options.module) {
-            case ts.ModuleKind.Node16:
-            case ts.ModuleKind.Node18:
-            case ts.ModuleKind.Node20:
-            case ts.ModuleKind.NodeNext:
-                moduleResolution = ts.ModuleResolutionKind.NodeNext;
+        switch (options.module) {
+            case ModuleKind.Node16:
+            case ModuleKind.Node18:
+            case ModuleKind.Node20:
+            case ModuleKind.NodeNext:
+                moduleResolution = ModuleResolutionKind.NodeNext;
                 break;
             default:
                 break;
@@ -43,9 +47,28 @@ export function detectImportFileExtension(fromDir: string): string | undefined {
     }
 
     // node16/nodenext resolution requires explicit extensions on relative imports
-    if (moduleResolution === ts.ModuleResolutionKind.Node16 || moduleResolution === ts.ModuleResolutionKind.NodeNext) {
+    if (moduleResolution === ModuleResolutionKind.Node16 || moduleResolution === ModuleResolutionKind.NodeNext) {
         return '.js';
     }
 
     return undefined;
+}
+
+/**
+ * Finds the nearest `tsconfig.json`, searching from the given directory upwards.
+ */
+function findConfigFile(fromDir: string): string | undefined {
+    let dir = path.resolve(fromDir);
+    while (true) {
+        const candidate = path.join(dir, 'tsconfig.json');
+        // must be a file: a directory named `tsconfig.json` is skipped
+        if (fs.statSync(candidate, { throwIfNoEntry: false })?.isFile()) {
+            return candidate;
+        }
+        const parent = path.dirname(dir);
+        if (parent === dir) {
+            return undefined;
+        }
+        dir = parent;
+    }
 }

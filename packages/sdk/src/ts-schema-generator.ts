@@ -54,7 +54,7 @@ import {
 import fs from 'node:fs';
 import path from 'node:path';
 import { match } from 'ts-pattern';
-import * as ts from 'typescript';
+import * as ts from './ts-factory';
 import { ModelUtils } from '.';
 import {
     getAttribute,
@@ -85,20 +85,20 @@ export class TsSchemaGenerator {
         fs.mkdirSync(options.outDir, { recursive: true });
 
         // the schema itself
-        this.generateSchema(model, options);
+        await this.generateSchema(model, options);
 
         // the model types
         if (options.generateModelTypes !== false) {
-            this.generateModelsAndTypeDefs(model, options);
+            await this.generateModelsAndTypeDefs(model, options);
         }
 
         // the input types
         if (options.generateInputTypes !== false) {
-            this.generateInputTypes(model, options);
+            await this.generateInputTypes(model, options);
         }
     }
 
-    private generateSchema(model: Model, options: TsSchemaGeneratorOptions) {
+    private async generateSchema(model: Model, options: TsSchemaGeneratorOptions) {
         const targets: { lite: boolean; file: string }[] = [];
         if (!options.liteOnly) {
             targets.push({ lite: false, file: 'schema.ts' });
@@ -118,19 +118,7 @@ export class TsSchemaGenerator {
             this.generateBannerComments(statements);
 
             const schemaOutputFile = path.join(options.outDir, file);
-            const sourceFile = ts.createSourceFile(
-                schemaOutputFile,
-                '',
-                ts.ScriptTarget.ESNext,
-                false,
-                ts.ScriptKind.TS,
-            );
-            const printer = ts.createPrinter();
-            const result = printer.printList(
-                ts.ListFormat.MultiLine,
-                ts.factory.createNodeArray(statements),
-                sourceFile,
-            );
+            const result = await ts.printStatements(statements);
             fs.writeFileSync(schemaOutputFile, result);
         }
     }
@@ -1480,7 +1468,7 @@ export class TsSchemaGenerator {
             });
     }
 
-    private generateModelsAndTypeDefs(model: Model, options: TsSchemaGeneratorOptions) {
+    private async generateModelsAndTypeDefs(model: Model, options: TsSchemaGeneratorOptions) {
         const statements: ts.Statement[] = [];
 
         // generate: import { schema as $schema, type SchemaType as $Schema } from './schema';
@@ -1612,9 +1600,7 @@ export class TsSchemaGenerator {
 
         // write to file
         const outputFile = path.join(options.outDir, 'models.ts');
-        const sourceFile = ts.createSourceFile(outputFile, '', ts.ScriptTarget.ESNext, false, ts.ScriptKind.TS);
-        const printer = ts.createPrinter();
-        const result = printer.printList(ts.ListFormat.MultiLine, ts.factory.createNodeArray(statements), sourceFile);
+        const result = await ts.printStatements(statements);
         fs.writeFileSync(outputFile, result);
     }
 
@@ -1677,7 +1663,7 @@ export class TsSchemaGenerator {
         );
     }
 
-    private generateInputTypes(model: Model, options: TsSchemaGeneratorOptions) {
+    private async generateInputTypes(model: Model, options: TsSchemaGeneratorOptions) {
         const dataModels = this.getAllDataModels(model);
         const statements: ts.Statement[] = [];
 
@@ -1835,9 +1821,7 @@ export class TsSchemaGenerator {
 
         // write to file
         const outputFile = path.join(options.outDir, 'input.ts');
-        const sourceFile = ts.createSourceFile(outputFile, '', ts.ScriptTarget.ESNext, false, ts.ScriptKind.TS);
-        const printer = ts.createPrinter();
-        const result = printer.printList(ts.ListFormat.MultiLine, ts.factory.createNodeArray(statements), sourceFile);
+        const result = await ts.printStatements(statements);
         fs.writeFileSync(outputFile, result);
     }
 }

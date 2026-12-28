@@ -38,7 +38,6 @@
     },
     "keywords": [],
     "devDependencies": {
-        "@eslint/js": "^9.29.0",
         "@types/node": "catalog:",
         "@vitest/coverage-v8": "^4.0.16",
         "eslint": "~9.29.0",
@@ -49,11 +48,10 @@
         "prettier": "^3.5.3",
         "prettier-plugin-tailwindcss": "^0.7.2",
         "prisma": "catalog:",
-        "tsdown": "^0.21.8",
+        "tsdown": "^0.23.10",
         "tsx": "catalog:",
         "turbo": "^2.5.4",
         "typescript": "catalog:",
-        "typescript-eslint": "^8.34.1",
         "vitest": "^4.0.14",
         "yaml": "^2.8.0"
     },

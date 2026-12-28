@@ -61,7 +61,8 @@
         "decimal.js": "catalog:"
     },
     "devDependencies": {
-        "@sveltejs/package": "^2.5.7",
+        "@sveltejs/package": "^3.0.3",
+        "typescript": "npm:@typescript/typescript6@^6.0.2",
         "@tanstack/query-core": "catalog:",
         "@tanstack/react-query": "catalog:",
         "@tanstack/svelte-query": "catalog:",

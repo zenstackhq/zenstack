@@ -14,8 +14,8 @@
   },
   "dependencies": {
     "@tanstack/svelte-query": "catalog:",
-    "@zenstackhq/schema": "workspace:*",
     "@zenstackhq/orm": "workspace:*",
+    "@zenstackhq/schema": "workspace:*",
     "@zenstackhq/server": "workspace:*",
     "@zenstackhq/tanstack-query": "workspace:*",
     "better-sqlite3": "catalog:",
@@ -25,6 +25,7 @@
   "devDependencies": {
     "@sveltejs/adapter-auto": "^7.0.0",
     "@sveltejs/kit": "catalog:",
+    "@sveltejs/ts-content-mapper": "^0.2.1",
     "@sveltejs/vite-plugin-svelte": "^6.2.1",
     "@tailwindcss/vite": "^4.1.17",
     "@types/better-sqlite3": "catalog:",
@@ -32,10 +33,10 @@
     "@zenstackhq/cli": "workspace:*",
     "prettier-plugin-tailwindcss": "^0.7.2",
     "svelte": "catalog:",
-    "svelte-check": "^4.3.4",
+    "svelte-check": "^4.8.1",
     "tailwindcss": "^4.1.17",
     "tsx": "catalog:",
-    "typescript": "^5.9.3",
+    "typescript": "catalog:",
     "vite": "^7.2.6"
   },
   "zenstack": {
