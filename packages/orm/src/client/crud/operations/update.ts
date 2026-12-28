@@ -1,5 +1,6 @@
 import type { GetModels, SchemaDef } from '@zenstackhq/schema';
 import { match } from 'ts-pattern';
+import { extractFields } from '../../../utils/object-utils';
 import type { WhereInput } from '../../crud-types';
 import { createRejectedByPolicyError, RejectedByPolicyReason } from '../../errors';
 import { getIdValues, requireIdFields } from '../../query-utils';
@@ -57,7 +58,7 @@ export class UpdateOperationHandler<Schema extends SchemaDef> extends BaseOperat
                 });
                 return readBackResult;
             } else {
-                return updateResult;
+                return updateResult && extractFields(updateResult, selectedFields);
             }
         });
 
@@ -129,7 +130,10 @@ export class UpdateOperationHandler<Schema extends SchemaDef> extends BaseOperat
 
                     return { readBackResult, updateResult };
                 } else {
-                    return { readBackResult: updateResult, updateResult };
+                    return {
+                        readBackResult: updateResult.map((row) => extractFields(row, selectedFields)),
+                        updateResult,
+                    };
                 }
             },
         );
@@ -181,7 +185,7 @@ export class UpdateOperationHandler<Schema extends SchemaDef> extends BaseOperat
                     >,
                 });
             } else {
-                return mutationResult;
+                return mutationResult && extractFields(mutationResult, selectedFields);
             }
         });
 

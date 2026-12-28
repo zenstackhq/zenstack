@@ -1,5 +1,6 @@
 import type { SchemaDef } from '@zenstackhq/schema';
 import { match } from 'ts-pattern';
+import { extractFields } from '../../../utils/object-utils';
 import { createRejectedByPolicyError, RejectedByPolicyReason } from '../../errors';
 import { getIdValues } from '../../query-utils';
 import { BaseOperationHandler } from './base';
@@ -40,7 +41,8 @@ export class CreateOperationHandler<Schema extends SchemaDef> extends BaseOperat
                     where: getIdValues(this.schema, this.model, createResult) as any,
                 });
             } else {
-                return createResult;
+                // An afterEntityMutation hook can expand RETURNING to the full row.
+                return extractFields(createResult, selectedFields);
             }
         });
 
@@ -93,7 +95,7 @@ export class CreateOperationHandler<Schema extends SchemaDef> extends BaseOperat
                     } as any, // TODO: fix type
                 );
             } else {
-                return createResult;
+                return createResult.map((row) => extractFields(row, selectedFields));
             }
         });
     }

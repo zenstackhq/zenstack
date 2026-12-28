@@ -2769,10 +2769,11 @@ export abstract class BaseOperationHandler<Schema extends SchemaDef> {
                 ),
             );
         } else {
-            // explicit select
+            // Match buildFieldSelection: explicit selections include result-extension
+            // dependencies even when omitted by default. applyExtResult strips them.
             allFieldsSelected.push(
                 ...Object.entries(args.select)
-                    .filter(([k, v]) => v && !this.dialect.shouldOmitField(args.omit, model, k))
+                    .filter(([, v]) => v)
                     .map(([k]) => k),
             );
         }
