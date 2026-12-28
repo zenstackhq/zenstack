@@ -1,6 +1,6 @@
 import { lowerCaseFirst } from '@zenstackhq/common-helpers';
 import { AnyNull, AnyNullClass, DbNull, DbNullClass, JsonNull, JsonNullClass } from '@zenstackhq/orm/common-types';
-import Decimal from 'decimal.js';
+import { Decimal } from 'decimal.js';
 import SuperJSON from 'superjson';
 import type { QueryError } from './types';
 

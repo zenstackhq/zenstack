@@ -8,7 +8,7 @@ import {
     type MemberExpression,
     type UnaryExpression,
 } from '@zenstackhq/schema';
-import Decimal from 'decimal.js';
+import { Decimal } from 'decimal.js';
 import { z } from 'zod';
 import { SchemaFactoryError } from './error';
 
