@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { ClientContract } from '@zenstackhq/orm';
+import { DbNull, JsonNull, type ClientContract } from '@zenstackhq/orm';
 import { schema } from '../schemas/custom-type-primitive/schema';
 import { createTestClient } from '@zenstackhq/testtools';
 
@@ -184,5 +184,62 @@ describe('Custom type primitive tests', () => {
             include: { author: true },
         });
         expect(post.author.scores).toEqual([1n, 12345678901234n]);
+    });
+
+    it('does not reject with compound indexes', async () => {
+        await expect(
+            client.user.create({
+                data: {
+                    id: 'user',
+                    name: 'test',
+                    posts: {
+                        create: {
+                            comments: {
+                                create: {
+                                    id: 'comment',
+                                    content: 'test',
+                                    authorId: 'user',
+                                    likes: {
+                                        create: {
+                                            userId: 'user',
+                                        },
+                                    },
+                                },
+                            },
+                        },
+                    },
+                },
+            }),
+        ).resolves.not.toThrow();
+    });
+
+    it('rejects Json null sentinels for optional primitive type defs', async () => {
+        // @ts-expect-error Type 'DbNullClass' is not assignable to type 'number'.
+        await expect(client.user.create({ data: { name: 'test', age: DbNull } })).toBeRejectedByValidation();
+        // @ts-expect-error Type 'JsonNullClass' is not assignable to type 'number'.
+        await expect(client.user.create({ data: { name: 'test', age: JsonNull } })).toBeRejectedByValidation();
+
+        const user = await client.user.create({ data: { name: 'test' } });
+
+        await expect(
+            // @ts-expect-error Type 'DbNullClass' is not assignable to type 'number'.
+            client.user.update({ where: { id: user.id }, data: { age: DbNull } }),
+        ).toBeRejectedByValidation();
+
+        await expect(
+            // @ts-expect-error Type 'JsonNullClass' is not assignable to type 'number'.
+            client.user.update({ where: { id: user.id }, data: { age: JsonNull } }),
+        ).toBeRejectedByValidation();
+
+        await expect(client.user.update({ where: { id: user.id }, data: { age: null } })).resolves.toMatchObject({
+            age: null,
+        });
+    });
+
+    it('does not apply type def validation to array filter values', async () => {
+        // filter values aren't written, so `PostTag`'s `@length(1, 12)` shouldn't reject them
+        await expect(client.post.findMany({ where: { tags: { has: '' } } })).resolves.toEqual([]);
+        await expect(client.post.findMany({ where: { tags: { hasSome: ['abcdefghijklm'] } } })).resolves.toEqual([]);
+        await expect(client.post.findMany({ where: { tags: { equals: [''] } } })).resolves.toEqual([]);
     });
 });
