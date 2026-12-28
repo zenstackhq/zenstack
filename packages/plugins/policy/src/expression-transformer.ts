@@ -533,7 +533,14 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
         // Evaluate the collection as a value when it comes from `auth()` or when we're already
         // iterating a value tree. `this`-rooted collections are excluded: they are relations on
         // the `@@allow` model and must be resolved via SQL joins, not the in-memory value tree.
-        if (this.isAuthMember(left) || (leftContext.contextValue && !this.isThisRootedMember(left))) {
+        // Collections rooted at a binding whose item is a row of an enclosing relation predicate
+        // are excluded for the same reason.
+        if (
+            this.isAuthMember(left) ||
+            (leftContext.contextValue &&
+                !this.isThisRootedMember(left) &&
+                !this.isSqlBackedBindingCollection(left, leftContext))
+        ) {
             invariant(
                 ExpressionUtils.isMember(left) || ExpressionUtils.isField(left),
                 'expected member or field expression',
@@ -691,8 +698,14 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
         const visitor = new SchemaUtils.MatchingExpressionVisitor(
             (e) => ExpressionUtils.isThis(e) || (ExpressionUtils.isParam(e) && !Object.hasOwn(params, e.name)),
         );
-        // functions are implemented as SQL, so a predicate calling one can't be evaluated directly
-        if (!visitor.find(expr.right) && !this.callsSqlFunction(expr.right)) {
+        // functions are implemented as SQL, so a predicate calling one can't be evaluated directly;
+        // neither can a predicate reading an item of an enclosing relation predicate, which only
+        // exists in SQL
+        if (
+            !visitor.find(expr.right) &&
+            !this.readsSqlBackedBinding(expr, context) &&
+            !this.callsSqlFunction(expr.right)
+        ) {
             // Right side only refers to the value tree, evaluate directly as an optimization. The collection
             // is the receiver already read, as it may have been read where a function was called (through a
             // parameter), in a context other than this one. (`$receiver` can't be a parameter's name.)
@@ -916,6 +929,55 @@ export class ExpressionTransformer<Schema extends SchemaDef> {
             }
         }
         return false;
+    }
+
+    // whether `expr` is a collection read from a binding whose item is a row of an enclosing relation
+    // predicate (only known in SQL), rather than an in-memory value binding
+    private isSqlBackedBindingCollection(expr: Expression, context: ExpressionTransformerContext): boolean {
+        if (!ExpressionUtils.isMember(expr) || !ExpressionUtils.isBinding(expr.receiver)) {
+            return false;
+        }
+        const scope = context.bindingScope;
+        const binding = scope && Object.hasOwn(scope, expr.receiver.name) ? scope[expr.receiver.name] : undefined;
+        return !!binding && binding.value === undefined;
+    }
+
+    // whether the right-hand side of the value collection predicate `expr` reads a binding whose item
+    // is a row of an enclosing relation predicate. `expr.binding` and the bindings of nested collection
+    // predicates shadow enclosing bindings of the same name in their right-hand side.
+    private readsSqlBackedBinding(expr: BinaryExpression, context: ExpressionTransformerContext): boolean {
+        const scope = context.bindingScope;
+        if (!scope) {
+            return false;
+        }
+        const shadowed: string[] = expr.binding ? [expr.binding] : [];
+        let found = false;
+        const visitor = new (class extends SchemaUtils.ExpressionVisitor {
+            protected override visitBinary(e: BinaryExpression) {
+                const left = this.visit(e.left);
+                if (left?.abort) {
+                    return left;
+                }
+                if (!e.binding) {
+                    return this.visit(e.right);
+                }
+                shadowed.push(e.binding);
+                const right = this.visit(e.right);
+                shadowed.pop();
+                return right;
+            }
+
+            protected override visitBinding(e: BindingExpression) {
+                const binding = Object.hasOwn(scope, e.name) ? scope[e.name] : undefined;
+                if (binding && binding.value === undefined && !shadowed.includes(e.name)) {
+                    found = true;
+                    return { abort: true } as const;
+                }
+                return undefined;
+            }
+        })();
+        visitor.visit(expr.right);
+        return found;
     }
 
     private transformValue(value: unknown, type: BuiltinType): OperationNode {
