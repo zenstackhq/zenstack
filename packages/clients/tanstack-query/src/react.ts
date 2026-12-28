@@ -432,8 +432,12 @@ export type ModelQueryHooks<
     }
 >;
 
+// Only structural hooks are cached; provider settings are read when each hook is invoked.
+const clientHooksCache = new WeakMap<SchemaDef, any>();
+
 /**
  * Gets data query hooks for all models in the schema.
+ * Without options, the hook set is reused for the same immutable schema object.
  *
  * Accepts either a raw `SchemaDef` or a `ClientContract` type (e.g. `typeof db`) as the generic parameter.
  * When a `ClientContract` type is provided, computed fields from plugins are reflected in the result types.
@@ -462,6 +466,13 @@ export function useClientQueries<SchemaOrClient extends SchemaDef | ClientContra
         ? InferExtResult<SchemaOrClient>
         : {}
 > {
+    if (options === undefined) {
+        const cached = clientHooksCache.get(schema);
+        if (cached) {
+            return cached;
+        }
+    }
+
     const result = Object.keys(schema.models).reduce((acc, model) => {
         (acc as any)[lowerCaseFirst(model)] = useModelQueries(schema as any, model as any, options);
         return acc;
@@ -514,6 +525,10 @@ export function useClientQueries<SchemaOrClient extends SchemaDef | ClientContra
     (result as any).$transaction = {
         useSequential: (hookOptions?: any) => useInternalTransactionMutation(schema, { ...options, ...hookOptions }),
     };
+
+    if (options === undefined) {
+        clientHooksCache.set(schema, result);
+    }
 
     return result;
 }
