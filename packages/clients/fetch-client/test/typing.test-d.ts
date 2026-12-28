@@ -14,6 +14,12 @@ describe('Result narrowing through AllModelOperations', () => {
         >();
     });
 
+    it('does not expose stream', () => {
+        const _client = createClient(schema, { endpoint: ENDPOINT });
+        expectTypeOf<'stream' extends keyof typeof _client.user ? true : false>().toEqualTypeOf<false>();
+        expectTypeOf<'findMany' extends keyof typeof _client.user ? true : false>().toEqualTypeOf<true>();
+    });
+
     it('select narrows the result row', () => {
         const client = createClient(schema, { endpoint: ENDPOINT });
         const promise = client.user.findMany({ select: { id: true } });
@@ -41,6 +47,7 @@ describe('Slicing', () => {
 
         client.user.findMany();
         // @ts-expect-error – 'post' was sliced away
+        // eslint-disable-next-line @typescript-eslint/no-unused-expressions
         client.post;
     });
 

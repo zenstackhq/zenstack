@@ -186,6 +186,28 @@ export abstract class BaseOperationHandler<Schema extends SchemaDef> {
         model: string,
         args: FindArgs<Schema, GetModels<Schema>, any, true> | undefined,
     ): Promise<any[]> {
+        const query = this.buildReadQuery(model, args);
+
+        let result: any[] = [];
+        const compiled = kysely.getExecutor().compileQuery(query.toOperationNode(), createQueryId());
+        try {
+            const r = await kysely.getExecutor().executeQuery(compiled);
+            result = r.rows;
+        } catch (err) {
+            if (err instanceof ORMError) {
+                // already a structured error (e.g., raised by a plugin or wrapped by the executor)
+                throw err;
+            }
+            throw createDBQueryError(`Failed to execute query: ${err}`, err, compiled.sql, compiled.parameters);
+        }
+
+        return result;
+    }
+
+    /**
+     * Builds the select query used to read entities of a model with the given find args.
+     */
+    protected buildReadQuery(model: string, args: FindArgs<Schema, GetModels<Schema>, any, true> | undefined) {
         // table
         let query = this.dialect.buildSelectModel(model, model);
 
@@ -208,22 +230,7 @@ export abstract class BaseOperationHandler<Schema extends SchemaDef> {
             query = this.buildFieldSelection(model, query, args.include, model);
         }
 
-        query = query.modifyEnd(this.makeContextComment({ model, operation: 'read' }));
-
-        let result: any[] = [];
-        const compiled = kysely.getExecutor().compileQuery(query.toOperationNode(), createQueryId());
-        try {
-            const r = await kysely.getExecutor().executeQuery(compiled);
-            result = r.rows;
-        } catch (err) {
-            if (err instanceof ORMError) {
-                // already a structured error (e.g., raised by a plugin or wrapped by the executor)
-                throw err;
-            }
-            throw createDBQueryError(`Failed to execute query: ${err}`, err, compiled.sql, compiled.parameters);
-        }
-
-        return result;
+        return query.modifyEnd(this.makeContextComment({ model, operation: 'read' }));
     }
 
     protected async readUnique(kysely: AnyKysely, model: string, args: FindArgs<Schema, GetModels<Schema>, any, true>) {

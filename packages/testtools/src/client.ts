@@ -13,6 +13,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Client as PGClient, Pool } from 'pg';
+import Cursor from 'pg-cursor';
 import { match } from 'ts-pattern';
 import { expect } from 'vitest';
 import { createTestProject } from './project';
@@ -288,6 +289,8 @@ function createDialect(provider: DataSourceProviderType, dbName: string, workDir
                         ...TEST_PG_CONFIG,
                         database: dbName,
                     }),
+                    // enables streaming query results
+                    cursor: Cursor,
                 }),
         )
         .with(
