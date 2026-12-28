@@ -103,7 +103,7 @@ export class SqliteCrudDialect<Schema extends SchemaDef> extends BaseCrudDialect
         } else {
             switch (type) {
                 case 'Boolean':
-                    return value ? 1 : 0;
+                    return value !== null ? (value ? 1 : 0) : value;
                 case 'DateTime':
                     return value instanceof Date
                         ? value.toISOString()
@@ -113,7 +113,7 @@ export class SqliteCrudDialect<Schema extends SchemaDef> extends BaseCrudDialect
                 case 'Decimal':
                     return value !== null ? value.toString() : value;
                 case 'Bytes':
-                    return Buffer.from(value as Uint8Array);
+                    return value !== null ? Buffer.from(value as Uint8Array) : value;
                 default:
                     return value;
             }
