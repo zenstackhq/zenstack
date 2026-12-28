@@ -1187,6 +1187,33 @@ describe('REST server tests', () => {
                     expect(r.body.data[0]).toMatchObject({ id: 2 });
                 });
 
+                it('keeps the sort order in pagination links', async () => {
+                    for (const i of Array(3).keys()) {
+                        await client.user.create({ data: { myId: `user${i}`, email: `user${i}@abc.com` } });
+                    }
+
+                    let r = await handler({
+                        method: 'get',
+                        path: '/user',
+                        query: { sort: '-email', ['page[limit]']: '1' },
+                        client,
+                    });
+                    expect(r.body.data[0]).toMatchObject({ id: 'user2' });
+                    for (const link of ['first', 'last', 'next']) {
+                        expect(new URL(r.body.links[link]).searchParams.get('sort')).toBe('-email');
+                    }
+
+                    // following the next link continues in the same order
+                    const next = new URL(r.body.links.next);
+                    r = await handler({
+                        method: 'get',
+                        path: '/user',
+                        query: Object.fromEntries(next.searchParams),
+                        client,
+                    });
+                    expect(r.body.data[0]).toMatchObject({ id: 'user1' });
+                });
+
                 it('including', async () => {
                     await client.user.create({
                         data: {
