@@ -228,6 +228,7 @@ function buildModelOperations<Schema extends SchemaDef, Model extends GetModels<
         updateMany: (args: any) => write('PUT', 'updateMany', args),
         updateManyAndReturn: (args: any) => write('PUT', 'updateManyAndReturn', args),
         upsert: (args: any) => write('POST', 'upsert', args),
+        upsertMany: (args: any) => write('POST', 'upsertMany', args),
         delete: (args: any) => write('DELETE', 'delete', args),
         deleteMany: (args?: any) => write('DELETE', 'deleteMany', args),
     } as ModelOperations<Schema, Model, any, any>;

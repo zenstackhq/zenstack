@@ -19,6 +19,7 @@ import {
     type UpdateManyAndReturnArgs,
     type UpdateManyArgs,
     type UpsertArgs,
+    type UpsertManyArgs,
 } from '../../crud-types';
 import { createInvalidInputError } from '../../errors';
 import { ZodSchemaFactory } from '../../zod/factory';
@@ -147,6 +148,15 @@ export class InputValidator<Schema extends SchemaDef> {
             model,
             'upsert',
             (model) => this.zodFactory.makeUpsertSchema(model),
+            args,
+        );
+    }
+
+    validateUpsertManyArgs(model: GetModels<Schema>, args: unknown): UpsertManyArgs<Schema, GetModels<Schema>> {
+        return this.validate<UpsertManyArgs<Schema, GetModels<Schema>>>(
+            model,
+            'upsertMany',
+            (model) => this.zodFactory.makeUpsertManySchema(model),
             args,
         );
     }

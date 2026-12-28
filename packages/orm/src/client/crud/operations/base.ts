@@ -9,6 +9,7 @@ import {
     sql,
     type Compilable,
     type ExpressionBuilder,
+    type InsertQueryBuilder,
     type IsolationLevel,
     type QueryResult,
     type SelectQueryBuilder,
@@ -775,7 +776,15 @@ export abstract class BaseOperationHandler<Schema extends SchemaDef> {
     >(
         kysely: ToKysely<Schema>,
         model: GetModels<Schema>,
-        input: { data: any; skipDuplicates?: boolean },
+        input: {
+            data: any;
+            skipDuplicates?: boolean;
+            /**
+             * Turns the insert into an upsert: rows conflicting on the `by` fields have their `update`
+             * fields overwritten with the incoming values (or are left untouched if `update` is empty).
+             */
+            upsert?: { by: readonly string[]; update: readonly string[] };
+        },
         returnData: ReturnData,
         fromRelation?: FromRelationContext,
         fieldsToReturn?: readonly string[],
@@ -857,6 +866,9 @@ export abstract class BaseOperationHandler<Schema extends SchemaDef> {
         }
 
         if (modelDef.baseModel) {
+            if (input.upsert) {
+                throw createNotSupportedError('"upsertMany" is not supported for models that extend a delegate model');
+            }
             if (input.skipDuplicates) {
                 // TODO: simulate createMany with create in this case
                 throw createNotSupportedError('"skipDuplicates" options is not supported for polymorphic models');
@@ -882,6 +894,7 @@ export abstract class BaseOperationHandler<Schema extends SchemaDef> {
                     // case for `INSERT IGNORE` syntax
                     .$if(this.dialect.insertIgnoreMethod === 'ignore', () => qb.ignore()),
             )
+            .$if(!!input.upsert, (qb) => this.applyUpsertConflict(qb, input.upsert!))
             .modifyEnd(
                 this.makeContextComment({
                     model,
@@ -909,6 +922,41 @@ export abstract class BaseOperationHandler<Schema extends SchemaDef> {
                         `Use multiple \`create\` calls or query the records after insertion.`,
                 );
             }
+        }
+    }
+
+    /**
+     * Adds the conflict handling of an upsert to an insert query: `ON CONFLICT (...) DO UPDATE SET` (or
+     * `DO NOTHING`) where supported, otherwise MySQL's `ON DUPLICATE KEY UPDATE`.
+     */
+    private applyUpsertConflict<QB extends InsertQueryBuilder<any, any, any>>(
+        qb: QB,
+        upsert: { by: readonly string[]; update: readonly string[] },
+    ): QB {
+        const { by, update } = upsert;
+        if (this.dialect.insertIgnoreMethod === 'onConflict') {
+            return qb.onConflict((oc) => {
+                const target = oc.columns(by as any);
+                if (update.length === 0) {
+                    return target.doNothing();
+                }
+                return target.doUpdateSet((eb) =>
+                    Object.fromEntries(update.map((field) => [field, eb.ref(`excluded.${field}`)])),
+                );
+            }) as QB;
+        } else {
+            // MySQL can't name a conflict target: any unique constraint triggers the update; when there's
+            // nothing to update, a self-assignment keeps the existing row as is (unlike `INSERT IGNORE`, it
+            // doesn't silence other errors)
+            const fields = update.length > 0 ? update : [by[0]!];
+            return qb.onDuplicateKeyUpdate((eb: ExpressionBuilder<any, any>) =>
+                Object.fromEntries(
+                    fields.map((field) => [
+                        field,
+                        update.length > 0 ? eb.fn('VALUES', [eb.ref(field)]) : eb.ref(field),
+                    ]),
+                ),
+            ) as QB;
         }
     }
 

@@ -72,6 +72,12 @@ export type NestedWriteVisitorCallback = {
         context: NestedWriteVisitorContext,
     ) => MaybePromise<boolean | object | void>;
 
+    upsertMany?: (
+        model: string,
+        args: { by: string; data: any; update?: Record<string, boolean> },
+        context: NestedWriteVisitorContext,
+    ) => MaybePromise<boolean | object | void>;
+
     delete?: (
         model: string,
         args: object | boolean,
@@ -278,6 +284,13 @@ export class NestedWriteVisitor {
                 }
                 break;
             }
+
+            case 'upsertMany':
+                // only available at the top level, and its rows can't carry nested writes
+                if (this.callback.upsertMany) {
+                    await this.callback.upsertMany(model, data, pushNewContext(field, model, {}));
+                }
+                break;
 
             case 'delete': {
                 if (this.callback.delete) {

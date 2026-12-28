@@ -58,7 +58,7 @@ describe('React client typing test', () => {
 
         check(client.user.useAggregate({ _max: { email: true } }).data?._max.email);
 
-        check(client.user.useGroupBy({ by: ['email'], _max: { name: true } }).data?.[0]?._max.name);
+        check(client.user.useGroupBy({ by: 'email', _max: { name: true } }).data?.[0]?._max.name);
 
         // @ts-expect-error missing args
         client.user.useCreate().mutate();
@@ -86,6 +86,19 @@ describe('React client typing test', () => {
                 data: [{ email: 'test@example.com' }],
             })
             .then((d) => check(d[0]?.name));
+
+        client.user
+            .useUpsertMany()
+            .mutateAsync({
+                by: 'email',
+                data: [{ email: 'test@example.com', name: 'Test' }],
+                update: { name: true },
+            })
+            .then((d) => d.count);
+        // @ts-expect-error not a unique field
+        client.user.useUpsertMany().mutate({ by: 'name', data: [{ email: 'test@example.com' }] });
+        // @ts-expect-error unknown update field
+        client.user.useUpsertMany().mutate({ by: 'email', data: [{ email: 'a' }], update: { foo: true } });
 
         client.user
             .useCreateManyAndReturn()

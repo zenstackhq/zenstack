@@ -104,6 +104,16 @@ async function doApplyMutation(
             }
         },
 
+        upsertMany: (model, args) => {
+            if (model === queryModel && typeof args?.by === 'string' && args?.data) {
+                const r = upsertManyMutate(queryModel, resultData, args, schema, logging);
+                if (r) {
+                    resultData = r;
+                    updated = true;
+                }
+            }
+        },
+
         delete: (model, args) => {
             if (model === queryModel) {
                 const r = deleteMutate(queryModel, resultData, model, args, schema, logging);
@@ -370,6 +380,85 @@ function upsertMutate(
         if (updateResult) {
             resultData = updateResult;
             updated = true;
+        }
+    }
+
+    return updated ? resultData : undefined;
+}
+
+function upsertManyMutate(
+    queryModel: string,
+    currentData: any,
+    args: { by: string; data: any; update?: Record<string, boolean> },
+    schema: SchemaDef,
+    logging: Logger | undefined,
+) {
+    const modelFields = schema.models[queryModel]?.fields;
+    if (!modelFields) {
+        return undefined;
+    }
+
+    // resolve the fields of the unique constraint named by `by`
+    const constraint = schema.models[queryModel]?.uniqueFields[args.by];
+    if (!constraint) {
+        return undefined;
+    }
+    const byFields = typeof constraint.type === 'string' ? [args.by] : Object.keys(constraint);
+
+    let updated = false;
+    let resultData = currentData;
+
+    for (const row of enumerate(args.data)) {
+        if (!row || typeof row !== 'object') {
+            continue;
+        }
+
+        // an existing entity is matched by the conflict target, which isn't necessarily the id
+        const matches = (x: any) => !!x && typeof x === 'object' && byFields.every((f) => x[f] === row[f]);
+
+        // the same fields the ORM overwrites: the selected ones, or by default all given fields
+        // except the conflict target
+        const updateFields = args.update
+            ? Object.keys(args.update).filter((f) => args.update![f] === true)
+            : Object.keys(row).filter((f) => !byFields.includes(f));
+
+        const patch = (current: any) => {
+            const fields = updateFields.filter((f) => f in row && modelFields[f] && !modelFields[f].relation);
+            if (fields.length === 0) {
+                return undefined;
+            }
+            const patched = { ...current, $optimistic: true };
+            for (const f of fields) {
+                patched[f] = clone(row[f]);
+            }
+            if (logging) {
+                log(logging, `Applying optimistic update for ${queryModel}: ${JSON.stringify(patched)}`);
+            }
+            return patched;
+        };
+
+        if (Array.isArray(resultData)) {
+            const foundIndex = resultData.findIndex(matches);
+            if (foundIndex >= 0) {
+                const patched = patch(resultData[foundIndex]);
+                if (patched) {
+                    resultData = [...resultData.slice(0, foundIndex), patched, ...resultData.slice(foundIndex + 1)];
+                    updated = true;
+                }
+            } else {
+                const createResult = createMutate(queryModel, resultData, row, schema, logging);
+                if (createResult) {
+                    resultData = createResult;
+                    updated = true;
+                }
+            }
+        } else if (matches(resultData)) {
+            // a single entity can only be updated
+            const patched = patch(resultData);
+            if (patched) {
+                resultData = patched;
+                updated = true;
+            }
         }
     }
 

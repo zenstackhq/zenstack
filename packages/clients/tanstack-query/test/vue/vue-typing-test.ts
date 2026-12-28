@@ -52,7 +52,7 @@ check(client.user.useCount({ select: { email: true } }).data.value?.email.toFixe
 
 check(client.user.useAggregate({ _max: { email: true } }).data.value?._max.email);
 
-check(client.user.useGroupBy({ by: ['email'], _max: { name: true } }).data.value?.[0]?._max.name);
+check(client.user.useGroupBy({ by: 'email', _max: { name: true } }).data.value?.[0]?._max.name);
 
 // @ts-expect-error missing args
 client.user.useCreate().mutate();
@@ -116,6 +116,13 @@ client.user
 client.user
     .useUpsert()
     .mutate({ where: { id: '1' }, create: { email: 'new@example.com' }, update: { email: 'updated@example.com' } });
+
+client.user
+    .useUpsertMany()
+    .mutateAsync({ by: 'email', data: [{ email: 'test@example.com', name: 'Test' }], update: { name: true } })
+    .then((d) => d.count);
+// @ts-expect-error not a unique field
+client.user.useUpsertMany().mutate({ by: 'name', data: [{ email: 'test@example.com' }] });
 
 client.user.useDelete().mutate({ where: { id: '1' }, include: { posts: true } });
 

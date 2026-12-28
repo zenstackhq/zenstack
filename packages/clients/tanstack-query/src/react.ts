@@ -63,6 +63,7 @@ import type {
     UpdateManyAndReturnArgs,
     UpdateManyArgs,
     UpsertArgs,
+    UpsertManyArgs,
 } from '@zenstackhq/orm';
 import type { GetModels, SchemaDef } from '@zenstackhq/schema';
 import { createContext, useContext } from 'react';
@@ -392,6 +393,10 @@ export type ModelQueryHooks<
             options?: ModelMutationOptions<SimplifiedPlainResult<Schema, Model, T, Options, ExtResult>, T>,
         ): ModelMutationModelResult<Schema, Model, T, false, Options, ExtResult>;
 
+        useUpsertMany<T extends UpsertManyArgs<Schema, Model, Options, ExtQueryArgs>>(
+            options?: ModelMutationOptions<BatchResult, T>,
+        ): ModelMutationResult<BatchResult, T>;
+
         useDelete<T extends DeleteArgs<Schema, Model, Options, ExtQueryArgs, ExtResult>>(
             options?: ModelMutationOptions<SimplifiedPlainResult<Schema, Model, T, Options, ExtResult>, T>,
         ): ModelMutationModelResult<Schema, Model, T, false, Options, ExtResult>;
@@ -608,6 +613,10 @@ export function useModelQueries<
 
         useUpsert: (options?: any) => {
             return useInternalMutation(schema, modelName, 'POST', 'upsert', { ...rootOptions, ...options });
+        },
+
+        useUpsertMany: (options?: any) => {
+            return useInternalMutation(schema, modelName, 'POST', 'upsertMany', { ...rootOptions, ...options });
         },
 
         useDelete: (options?: any) => {

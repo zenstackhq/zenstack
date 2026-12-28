@@ -100,6 +100,7 @@ export const CoreCrudOperations = [
     'updateMany',
     'updateManyAndReturn',
     'upsert',
+    'upsertMany',
     'delete',
     'deleteMany',
     'count',
@@ -142,6 +143,7 @@ export const CoreWriteOperations = [
     'updateMany',
     'updateManyAndReturn',
     'upsert',
+    'upsertMany',
     'delete',
     'deleteMany',
 ] as const;
@@ -154,7 +156,7 @@ export type CoreWriteOperations = (typeof CoreWriteOperations)[number];
 /**
  * List of core create operations.
  */
-export const CoreCreateOperations = ['create', 'createMany', 'createManyAndReturn', 'upsert'] as const;
+export const CoreCreateOperations = ['create', 'createMany', 'createManyAndReturn', 'upsert', 'upsertMany'] as const;
 
 /**
  * List of core create operations.
@@ -164,7 +166,7 @@ export type CoreCreateOperations = (typeof CoreCreateOperations)[number];
 /**
  * List of core update operations.
  */
-export const CoreUpdateOperations = ['update', 'updateMany', 'updateManyAndReturn', 'upsert'] as const;
+export const CoreUpdateOperations = ['update', 'updateMany', 'updateManyAndReturn', 'upsert', 'upsertMany'] as const;
 
 /**
  * List of core update operations.

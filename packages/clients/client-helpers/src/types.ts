@@ -40,6 +40,7 @@ export const ORMWriteActions = [
     'updateMany',
     'updateManyAndReturn',
     'upsert',
+    'upsertMany',
     'connect',
     'disconnect',
     'set',
