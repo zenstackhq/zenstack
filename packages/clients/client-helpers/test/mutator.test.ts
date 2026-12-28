@@ -1706,7 +1706,7 @@ describe('applyMutation', () => {
             },
         } as SchemaDef;
 
-        async function update(queryData: any, data: any) {
+        async function update(queryData: any, data: any, logger?: Logger) {
             return applyMutation(
                 'Post',
                 'findUnique',
@@ -1715,7 +1715,7 @@ describe('applyMutation', () => {
                 'update',
                 { where: { id: '1' }, data },
                 schema,
-                undefined,
+                logger,
             );
         }
 
@@ -1775,6 +1775,25 @@ describe('applyMutation', () => {
             const row = { id: '1', viewCount: 5, big: 5n };
             expect(await update(row, { viewCount: { divide: 0 } })).toBeUndefined();
             expect(await update(row, { big: { increment: 1.5 } })).toBeUndefined();
+            expect(await update(row, { viewCount: { divide: 1.5 } })).toBeUndefined();
+        });
+
+        it('keeps a cached Decimal for a zero divisor or an invalid operand', async () => {
+            const row = { id: '1', price: new Decimal('5') };
+            expect(await update(row, { price: { divide: 0 } })).toBeUndefined();
+            expect(await update(row, { price: { divide: new Decimal(0) } })).toBeUndefined();
+            expect(await update(row, { price: { increment: 'abc' } })).toBeUndefined();
+        });
+
+        it('does not join decimals that are cached as strings', async () => {
+            expect(await update({ id: '1', price: '7.5' }, { price: { increment: '0.2' } })).toBeUndefined();
+        });
+
+        it('logs an update that computes a BigInt', async () => {
+            const logger = vi.fn() as Logger;
+            const result = await update({ id: '1', big: 5n }, { big: { increment: 1 } }, logger);
+            expect(result?.big).toBe(6n);
+            expect(logger).toHaveBeenCalled();
         });
 
         it('applies push and set on list fields', async () => {

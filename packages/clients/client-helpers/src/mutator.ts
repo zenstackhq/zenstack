@@ -1,4 +1,4 @@
-import { clone, enumerate, invariant, zip } from '@zenstackhq/common-helpers';
+import { clone, enumerate, invariant, safeJSONStringify, zip } from '@zenstackhq/common-helpers';
 import type { FieldDef, SchemaDef } from '@zenstackhq/schema';
 import { log, type Logger } from './logging';
 import { NestedWriteVisitor } from './nested-write-visitor';
@@ -329,7 +329,7 @@ function updateMutate(
         updated = true;
 
         if (logging) {
-            log(logging, `Applying optimistic update for ${queryModel}: ${JSON.stringify(resultData)}`);
+            log(logging, `Applying optimistic update for ${queryModel}: ${safeJSONStringify(resultData)}`);
         }
     }
 
@@ -383,15 +383,26 @@ function computeScalarUpdate(schema: SchemaDef, fieldDef: FieldDef, currentData:
 }
 
 function computeArithmetic(op: ArithmeticOp, current: any, operand: any, isInteger: boolean) {
+    const operandNumber = Number(operand);
+    if (Number.isNaN(operandNumber) || (op === 'divide' && operandNumber === 0)) {
+        // the server rejects an invalid operand, and the database rejects division by zero or gives null
+        return SKIP_UPDATE;
+    }
+    if (isInteger && !Number.isInteger(operandNumber)) {
+        // the result depends on the database
+        return SKIP_UPDATE;
+    }
+
     if (typeof current === 'object') {
         // a `Decimal`, use its own methods to keep its precision
         return current[DECIMAL_METHODS[op]](operand);
     }
 
-    if (typeof current === 'bigint' && !Number.isInteger(Number(operand))) {
+    const right = typeof current === 'bigint' ? BigInt(operand) : operand;
+    if (typeof current === 'string' || typeof current !== typeof right) {
+        // e.g. a decimal cached as a string by an earlier optimistic update
         return SKIP_UPDATE;
     }
-    const right = typeof current === 'bigint' ? BigInt(operand) : operand;
     switch (op) {
         case 'increment':
             return current + right;
@@ -400,10 +411,6 @@ function computeArithmetic(op: ArithmeticOp, current: any, operand: any, isInteg
         case 'multiply':
             return current * right;
         case 'divide': {
-            if (!Number(right)) {
-                // the database rejects it or gives null
-                return SKIP_UPDATE;
-            }
             // integer division truncates, as in SQL, which it already does for a bigint
             const result = current / right;
             return isInteger && typeof result === 'number' ? Math.trunc(result) : result;
