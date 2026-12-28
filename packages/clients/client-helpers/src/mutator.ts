@@ -204,7 +204,13 @@ function createMutate(
         }
 
         if (newDataFields.includes(name)) {
-            insert[name] = clone(newData[name]);
+            const value = newData[name];
+            if (field.array && value && typeof value === 'object' && Array.isArray(value.set)) {
+                // scalar list given as `{ set: [...] }`
+                insert[name] = clone(value.set);
+            } else {
+                insert[name] = clone(value);
+            }
         } else {
             const defaultAttr = field.attributes?.find((attr) => attr.name === '@default');
             if (field.type === 'DateTime') {
@@ -300,6 +306,14 @@ function updateMutate(
             continue;
         }
 
+        let newValue: unknown;
+        if (!fieldInfo.relation) {
+            newValue = computeScalarUpdate(schema, fieldInfo, currentData, value);
+            if (newValue === SKIP_UPDATE) {
+                continue;
+            }
+        }
+
         if (!updated) {
             // clone
             resultData = { ...currentData };
@@ -309,7 +323,7 @@ function updateMutate(
             // deal with "connect"
             assignForeignKeyFields(fieldInfo, resultData, value);
         } else {
-            resultData[key] = clone(value);
+            resultData[key] = newValue;
         }
         resultData.$optimistic = true;
         updated = true;
@@ -320,6 +334,81 @@ function updateMutate(
     }
 
     return updated ? resultData : undefined;
+}
+
+const NUMERIC_FIELD_TYPES = ['Int', 'Float', 'BigInt', 'Decimal'];
+const DECIMAL_METHODS = { increment: 'plus', decrement: 'minus', multiply: 'times', divide: 'div' } as const;
+type ArithmeticOp = keyof typeof DECIMAL_METHODS;
+
+// marks a scalar update that can't be applied to the cached row, which then keeps its current value
+const SKIP_UPDATE = Symbol('skip-update');
+
+/**
+ * Computes the new value of a scalar field from update data, resolving numeric (increment, decrement,
+ * multiply, divide, set) and list (push, set) operations the way the ORM does.
+ */
+function computeScalarUpdate(schema: SchemaDef, fieldDef: FieldDef, currentData: any, value: any) {
+    const fieldType = schema.typeDefs?.[fieldDef.type]?.base ?? fieldDef.type;
+    const isList = !!fieldDef.array;
+    const acceptsOperation = isList ? !Array.isArray(value) : NUMERIC_FIELD_TYPES.includes(fieldType);
+
+    // the ORM allows one operation per field
+    const [op, ...rest] = acceptsOperation && value && typeof value === 'object' ? Object.keys(value) : [];
+    const isOperation = op === 'set' || (isList ? op === 'push' : !!op && Object.hasOwn(DECIMAL_METHODS, op));
+    if (!isOperation) {
+        return clone(value);
+    }
+
+    const operand = value[op!];
+    if (rest.length > 0 || operand === undefined) {
+        return SKIP_UPDATE;
+    }
+    if (op === 'set') {
+        return clone(operand);
+    }
+
+    const current = currentData[fieldDef.name];
+    if (current === undefined) {
+        // the query didn't select the field, so its new value is unknown
+        return SKIP_UPDATE;
+    }
+    if (isList) {
+        return [...(current ?? []), ...enumerate(clone(operand))];
+    }
+    if (current === null || operand === null) {
+        // arithmetic with null yields null, as in SQL
+        return null;
+    }
+    return computeArithmetic(op as ArithmeticOp, current, operand, fieldType === 'Int' || fieldType === 'BigInt');
+}
+
+function computeArithmetic(op: ArithmeticOp, current: any, operand: any, isInteger: boolean) {
+    if (typeof current === 'object') {
+        // a `Decimal`, use its own methods to keep its precision
+        return current[DECIMAL_METHODS[op]](operand);
+    }
+
+    if (typeof current === 'bigint' && !Number.isInteger(Number(operand))) {
+        return SKIP_UPDATE;
+    }
+    const right = typeof current === 'bigint' ? BigInt(operand) : operand;
+    switch (op) {
+        case 'increment':
+            return current + right;
+        case 'decrement':
+            return current - right;
+        case 'multiply':
+            return current * right;
+        case 'divide': {
+            if (!Number(right)) {
+                // the database rejects it or gives null
+                return SKIP_UPDATE;
+            }
+            // integer division truncates, as in SQL, which it already does for a bigint
+            const result = current / right;
+            return isInteger && typeof result === 'number' ? Math.trunc(result) : result;
+        }
+    }
 }
 
 function upsertMutate(

@@ -1,3 +1,5 @@
+import type { SchemaDef } from '@zenstackhq/schema';
+import Decimal from 'decimal.js';
 import { describe, expect, it, vi } from 'vitest';
 import type { Logger } from '../src/logging';
 import { applyMutation } from '../src/mutator';
@@ -1675,6 +1677,152 @@ describe('applyMutation', () => {
             // Should handle only valid objects
             expect(result).toBeDefined();
             expect(result?.[0]).toHaveProperty('name', 'Johnny');
+        });
+    });
+
+    describe('scalar update operations', () => {
+        const schema = {
+            ...createSchema({
+                Post: {
+                    name: 'Post',
+                    fields: {
+                        id: createField('id', 'String'),
+                        viewCount: createField('viewCount', 'Int', true),
+                        rating: createField('rating', 'Float'),
+                        big: createField('big', 'BigInt'),
+                        price: createField('price', 'Decimal'),
+                        score: createField('score', 'Score'),
+                        tags: { ...createField('tags', 'String'), array: true },
+                        meta: createField('meta', 'Json'),
+                        address: createField('address', 'Address'),
+                    },
+                    uniqueFields: {},
+                    idFields: ['id'],
+                },
+            }),
+            typeDefs: {
+                Score: { name: 'Score', base: 'Int', fields: {} },
+                Address: { name: 'Address', fields: { set: createField('set', 'String') } },
+            },
+        } as SchemaDef;
+
+        async function update(queryData: any, data: any) {
+            return applyMutation(
+                'Post',
+                'findUnique',
+                queryData,
+                'Post',
+                'update',
+                { where: { id: '1' }, data },
+                schema,
+                undefined,
+            );
+        }
+
+        it('applies arithmetic operations on Int and Float fields', async () => {
+            const row = { id: '1', viewCount: 5, rating: 1.5 };
+            expect((await update(row, { viewCount: { increment: 1 } }))?.viewCount).toBe(6);
+            expect((await update(row, { viewCount: { decrement: 2 } }))?.viewCount).toBe(3);
+            expect((await update(row, { viewCount: { multiply: 3 } }))?.viewCount).toBe(15);
+            expect((await update(row, { viewCount: { divide: 2 } }))?.viewCount).toBe(2);
+            expect((await update(row, { viewCount: { set: 10 } }))?.viewCount).toBe(10);
+            expect((await update(row, { rating: { increment: 0.25 } }))?.rating).toBe(1.75);
+            expect((await update(row, { rating: { divide: 2 } }))?.rating).toBe(0.75);
+            expect((await update(row, { rating: { set: null } }))?.rating).toBeNull();
+            // original data is not changed
+            expect(row).toEqual({ id: '1', viewCount: 5, rating: 1.5 });
+        });
+
+        it('applies arithmetic operations on fields of a numeric type def', async () => {
+            const result = await update({ id: '1', score: 5 }, { score: { increment: 2 } });
+            expect(result?.score).toBe(7);
+        });
+
+        it('applies arithmetic operations on BigInt fields', async () => {
+            const row = { id: '1', big: 9007199254740993n };
+            expect((await update(row, { big: { increment: 1 } }))?.big).toBe(9007199254740994n);
+            expect((await update(row, { big: { decrement: 3n } }))?.big).toBe(9007199254740990n);
+            expect((await update(row, { big: { multiply: 2 } }))?.big).toBe(18014398509481986n);
+            expect((await update(row, { big: { divide: 2n } }))?.big).toBe(4503599627370496n);
+            expect((await update(row, { big: { set: 7n } }))?.big).toBe(7n);
+        });
+
+        it('applies arithmetic operations on Decimal fields', async () => {
+            const row = { id: '1', price: new Decimal('0.1') };
+            const inc = (await update(row, { price: { increment: '0.2' } }))?.price;
+            expect(inc).toBeInstanceOf(Decimal);
+            expect(inc.toString()).toBe('0.3');
+            const dec = (await update(row, { price: { decrement: new Decimal('0.3') } }))?.price;
+            expect(dec.toString()).toBe('-0.2');
+            const mul = (await update(row, { price: { multiply: 3 } }))?.price;
+            expect(mul.toString()).toBe('0.3');
+            const div = (await update(row, { price: { divide: 4 } }))?.price;
+            expect(div.toString()).toBe('0.025');
+            expect(row.price.toString()).toBe('0.1');
+        });
+
+        it('keeps a null column null after an arithmetic operation', async () => {
+            const result = await update({ id: '1', viewCount: null }, { viewCount: { increment: 1 } });
+            expect(result?.viewCount).toBeNull();
+        });
+
+        it('does not invent a value for a field not held in the cached row', async () => {
+            const result = await update({ id: '1', rating: 1 }, { viewCount: { increment: 1 }, tags: { push: 'x' } });
+            expect(result).toBeUndefined();
+        });
+
+        it('keeps the cached value when an operation has no valid result', async () => {
+            const row = { id: '1', viewCount: 5, big: 5n };
+            expect(await update(row, { viewCount: { divide: 0 } })).toBeUndefined();
+            expect(await update(row, { big: { increment: 1.5 } })).toBeUndefined();
+        });
+
+        it('applies push and set on list fields', async () => {
+            const row = { id: '1', tags: ['a'] };
+            expect((await update(row, { tags: { push: 'b' } }))?.tags).toEqual(['a', 'b']);
+            expect((await update(row, { tags: { push: ['b', 'c'] } }))?.tags).toEqual(['a', 'b', 'c']);
+            expect((await update(row, { tags: { set: ['z'] } }))?.tags).toEqual(['z']);
+            expect((await update(row, { tags: ['y'] }))?.tags).toEqual(['y']);
+            expect(row.tags).toEqual(['a']);
+        });
+
+        it('copies Json and custom typed values with operation-like keys as they are', async () => {
+            const row = { id: '1', meta: { a: 1 }, address: { set: 'x' } };
+            const result = await update(row, { meta: { increment: 1 }, address: { set: 'y' } });
+            expect(result?.meta).toEqual({ increment: 1 });
+            expect(result?.address).toEqual({ set: 'y' });
+        });
+
+        it('applies operations in the update side of an upsert', async () => {
+            const result = await applyMutation(
+                'Post',
+                'findMany',
+                [{ id: '1', viewCount: 5, tags: ['a'] }],
+                'Post',
+                'upsert',
+                {
+                    where: { id: '1' },
+                    create: { id: '1', viewCount: 0 },
+                    update: { viewCount: { increment: 1 }, tags: { push: 'b' } },
+                },
+                schema,
+                undefined,
+            );
+            expect(result?.[0]).toMatchObject({ viewCount: 6, tags: ['a', 'b'] });
+        });
+
+        it('applies set on list fields in create data', async () => {
+            const result = await applyMutation(
+                'Post',
+                'findMany',
+                [],
+                'Post',
+                'create',
+                { data: { id: '2', tags: { set: ['a', 'b'] } } },
+                schema,
+                undefined,
+            );
+            expect(result?.[0]?.tags).toEqual(['a', 'b']);
         });
     });
 });
