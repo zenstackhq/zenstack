@@ -8,7 +8,8 @@ import { join } from 'path';
 
 const astPath = join(import.meta.dirname, '../src/generated/ast.ts');
 
-let content = readFileSync(astPath, 'utf8');
+// langium writes CRLF on Windows, while the snippets below are matched with LF
+let content = readFileSync(astPath, 'utf8').replace(/\r\n/g, '\n');
 
 // Inject $resolvedParam into AttributeArg
 if (!content.includes('$resolvedParam')) {
