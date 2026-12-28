@@ -29,6 +29,17 @@ type ToKyselyTable<Schema extends SchemaDef, Model extends GetModels<Schema>> = 
         : Field]: toKyselyFieldType<Schema, Model, Field>;
 };
 
+/**
+ * The rows of a model as a Kysely table, with the fields inherited from delegate base models included.
+ */
+export type ToKyselyModelRows<Schema extends SchemaDef, Model extends GetModels<Schema>> = {
+    [Field in ScalarFields<Schema, Model, false> | ForeignKeyFields<Schema, Model>]: toKyselyFieldType<
+        Schema,
+        Model,
+        Field
+    >;
+};
+
 export type MapBaseType<T> = T extends 'String'
     ? string
     : T extends 'Boolean'

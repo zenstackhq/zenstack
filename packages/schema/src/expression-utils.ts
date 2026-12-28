@@ -3,7 +3,9 @@ import type {
     BinaryExpression,
     BinaryOperator,
     BindingExpression,
+    ParamExpression,
     CallExpression,
+    EnumValueExpression,
     Expression,
     FieldExpression,
     LiteralExpression,
@@ -20,6 +22,10 @@ import type {
 export const ExpressionUtils = {
     literal: (value: string | number | boolean): LiteralExpression => {
         return { kind: 'literal', value };
+    },
+
+    enum: (type: string, value: string): EnumValueExpression => {
+        return { kind: 'enum', type, value };
     },
 
     array: (type: string, items: Expression[]): ArrayExpression => {
@@ -50,6 +56,10 @@ export const ExpressionUtils = {
         return { kind: 'binding', name };
     },
 
+    param: (name: string): ParamExpression => {
+        return { kind: 'param', name };
+    },
+
     _this: (): ThisExpression => {
         return { kind: 'this' };
     },
@@ -76,6 +86,8 @@ export const ExpressionUtils = {
 
     isLiteral: (value: unknown): value is LiteralExpression => ExpressionUtils.is(value, 'literal'),
 
+    isEnum: (value: unknown): value is EnumValueExpression => ExpressionUtils.is(value, 'enum'),
+
     isArray: (value: unknown): value is ArrayExpression => ExpressionUtils.is(value, 'array'),
 
     isCall: (value: unknown): value is CallExpression => ExpressionUtils.is(value, 'call'),
@@ -93,6 +105,8 @@ export const ExpressionUtils = {
     isMember: (value: unknown): value is MemberExpression => ExpressionUtils.is(value, 'member'),
 
     isBinding: (value: unknown): value is BindingExpression => ExpressionUtils.is(value, 'binding'),
+
+    isParam: (value: unknown): value is ParamExpression => ExpressionUtils.is(value, 'param'),
 
     getLiteralValue: (expr: Expression): string | number | boolean | undefined => {
         return ExpressionUtils.isLiteral(expr) ? expr.value : undefined;

@@ -1,4 +1,5 @@
 import { createPolicyTestClient } from '@zenstackhq/testtools';
+import { sql } from 'kysely';
 import { describe, expect, it } from 'vitest';
 
 describe('Policy create tests', () => {
@@ -21,6 +22,42 @@ model Foo {
         await expect(db.$qb.insertInto('Foo').values({ x: 1 }).executeTakeFirst()).toResolveTruthy();
 
         await expect(db.foo.findMany({ where: { x: 1 } })).resolves.toHaveLength(2);
+    });
+
+    // the check and the insert evaluate each value separately, so a non-constant value could pass
+    // the check with one result and be inserted with another
+    it('rejects non-constant cast values in query builder inserts', async () => {
+        const db = await createPolicyTestClient(
+            `
+model Foo {
+    id Int @id @default(autoincrement())
+    x  Int
+    @@allow('create', x > 0)
+    @@allow('read', true)
+}
+`,
+        );
+        const error = 'Non-constant value for field "x" is not supported';
+
+        // non-constant cast operand
+        await expect(
+            db.$qb
+                .insertInto('Foo')
+                .values((eb) => ({ x: eb.cast(eb.fn('random'), 'integer') }))
+                .executeTakeFirst(),
+        ).rejects.toThrow(error);
+
+        // constant operand, but a raw data type that hides a non-constant expression
+        await expect(
+            db.$qb
+                .insertInto('Foo')
+                .values((eb) => ({
+                    x: eb.cast(eb.val(1), sql.raw('integer) + ((random() & 1) * 2 - 1) * 2 + cast(0 as integer')),
+                }))
+                .executeTakeFirst(),
+        ).rejects.toThrow(error);
+
+        await expect(db.foo.count()).resolves.toBe(0);
     });
 
     it('works with this scalar member check', async () => {

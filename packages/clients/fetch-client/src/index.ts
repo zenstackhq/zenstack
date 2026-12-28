@@ -301,7 +301,7 @@ export function createClient<SchemaOrClient extends SchemaDef | ClientContract<a
             {
                 method: 'POST',
                 headers: { 'content-type': 'application/json' },
-                body: marshal(operations),
+                body: marshal({ ops: operations }),
             },
             customFetch,
         );

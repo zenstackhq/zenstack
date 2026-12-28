@@ -195,6 +195,87 @@ describe('applyMutation', () => {
             expect(result?.[0]).toHaveProperty('role', 'user');
         });
 
+        it('applies default values for fields named like Object.prototype members', async () => {
+            const withDefault = (name: string) => ({
+                ...createField(name, 'String'),
+                attributes: [
+                    { name: '@default', args: [{ value: { kind: 'literal' as const, value: `default ${name}` } }] },
+                ],
+            });
+            const schema = createSchema({
+                User: {
+                    name: 'User',
+                    fields: {
+                        // an id field too, which gets a generated value
+                        valueOf: createField('valueOf', 'String'),
+                        name: createField('name', 'String'),
+                        toString: withDefault('toString'),
+                        constructor: withDefault('constructor'),
+                    },
+                    uniqueFields: {},
+                    idFields: ['valueOf'],
+                },
+            });
+
+            const result = await applyMutation(
+                'User',
+                'findMany',
+                [],
+                'User',
+                'create',
+                { data: { name: 'Bob' } },
+                schema,
+                undefined,
+            );
+
+            expect(Object.entries(result?.[0])).toEqual(
+                expect.arrayContaining([
+                    ['toString', 'default toString'],
+                    ['constructor', 'default constructor'],
+                    ['valueOf', expect.stringMatching(/^[0-9a-f-]+$/)],
+                ]),
+            );
+        });
+
+        it('applies enum default values for fields', async () => {
+            const schema = createSchema({
+                User: {
+                    name: 'User',
+                    fields: {
+                        id: createField('id', 'String'),
+                        name: createField('name', 'String'),
+                        role: {
+                            name: 'role',
+                            type: 'Role',
+                            optional: false,
+                            attributes: [
+                                {
+                                    name: '@default',
+                                    args: [{ value: { kind: 'enum', type: 'Role', value: 'USER' } }],
+                                },
+                            ],
+                        },
+                    },
+                    uniqueFields: {},
+                    idFields: ['id'],
+                },
+            });
+
+            const result = await applyMutation(
+                'User',
+                'findMany',
+                [],
+                'User',
+                'create',
+                { data: { name: 'Bob' } },
+                schema,
+                undefined,
+            );
+
+            // enum defaults carry member names, like query results
+            expect(result?.[0]).toHaveProperty('role', 'USER');
+        });
+
         it('handles DateTime fields with @default', async () => {
             const schema = createSchema({
                 User: {
@@ -344,6 +425,63 @@ describe('applyMutation', () => {
                         user: { connect: { id: 'user-123' } },
                     },
                 },
+                schema,
+                undefined,
+            );
+
+            expect(result?.[0]).toHaveProperty('userId', 'user-123');
+        });
+
+        it('keeps a connected foreign key over its default', async () => {
+            const schema = createSchema({
+                Post: {
+                    name: 'Post',
+                    fields: {
+                        id: createField('id', 'String'),
+                        // the relation is declared before its foreign key, which has a default
+                        user: {
+                            name: 'user',
+                            type: 'User',
+                            optional: false,
+                            relation: {
+                                fields: ['userId'],
+                                references: ['id'],
+                                opposite: 'posts',
+                            },
+                        },
+                        userId: {
+                            name: 'userId',
+                            type: 'String',
+                            optional: false,
+                            attributes: [{ name: '@default', args: [{ value: { kind: 'literal', value: 'nobody' } }] }],
+                        },
+                    },
+                    uniqueFields: {},
+                    idFields: ['id'],
+                },
+                User: {
+                    name: 'User',
+                    fields: {
+                        id: createField('id', 'String'),
+                        posts: {
+                            name: 'posts',
+                            type: 'Post',
+                            optional: false,
+                            relation: { opposite: 'user' },
+                        },
+                    },
+                    uniqueFields: {},
+                    idFields: ['id'],
+                },
+            });
+
+            const result = await applyMutation(
+                'Post',
+                'findMany',
+                [],
+                'Post',
+                'create',
+                { data: { user: { connect: { id: 'user-123' } } } },
                 schema,
                 undefined,
             );

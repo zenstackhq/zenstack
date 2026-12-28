@@ -46,6 +46,7 @@ export function makeUrl(endpoint: string, model: string, operation: string, args
         return baseUrl;
     }
 
+    assertNoReservedTransportKeys(args);
     const { data, meta } = serialize(args);
     let result = `${baseUrl}?q=${encodeURIComponent(JSON.stringify(data))}`;
     if (meta) {
@@ -109,9 +110,22 @@ export function deserialize(value: unknown, meta: any): unknown {
 }
 
 /**
+ * The RPC transport carries serialization metadata in a top-level `meta` key next to the
+ * request args, and the server strips that key before passing args to the ORM. Reject args
+ * that already have one (e.g., contributed by a plugin's extended query args) instead of
+ * silently dropping it.
+ */
+function assertNoReservedTransportKeys(value: unknown) {
+    if (value && typeof value === 'object' && !Array.isArray(value) && Object.hasOwn(value, 'meta')) {
+        throw new Error('"meta" is a reserved key and cannot be used as a top-level query argument');
+    }
+}
+
+/**
  * Marshal the given value to a string using superjson
  */
 export function marshal(value: unknown) {
+    assertNoReservedTransportKeys(value);
     const { data, meta } = serialize(value);
     if (meta) {
         return JSON.stringify({ ...(data as any), meta: { serialization: meta } });

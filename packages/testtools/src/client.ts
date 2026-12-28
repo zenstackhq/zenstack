@@ -352,6 +352,9 @@ export function testLogger(e: LogEvent) {
     console.log(e.query.sql, e.query.parameters);
 }
 
+// number of times each computed database name has been handed out in this process
+const testDbNameUsage = new Map<string, number>();
+
 function getTestDbName(provider: string) {
     if (provider === 'sqlite') {
         return './test.db';
@@ -363,13 +366,20 @@ function getTestDbName(provider: string) {
         .update(testName + testPath)
         .digest('hex');
     // compute a database name based on test name
-    return (
+    const name =
         'test_' +
         testName
             .toLowerCase()
             .replace(/[^a-z0-9_]/g, '_')
             .replace(/_+/g, '_')
             .substring(0, 30) +
-        digest.slice(0, 6)
-    );
+        digest.slice(0, 6);
+
+    // The same name can be computed more than once: a test may create several clients, and inside
+    // a `beforeAll` hook `currentTestName` still holds the previously run test's name. Earlier
+    // clients may still hold connections to their database, which would make dropping it fail,
+    // so every client gets a database of its own.
+    const usage = testDbNameUsage.get(name) ?? 0;
+    testDbNameUsage.set(name, usage + 1);
+    return usage === 0 ? name : `${name}_${usage}`;
 }

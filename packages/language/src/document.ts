@@ -60,9 +60,9 @@ export async function loadDocument(
 
     // isomorphic __dirname
     const _dirname = typeof __dirname !== 'undefined' ? __dirname : path.dirname(fileURLToPath(import.meta.url));
-    const stdLib = await services.shared.workspace.LangiumDocuments.getOrCreateDocument(
-        URI.file(path.resolve(path.join(_dirname, '../res', STD_LIB_MODULE_NAME))),
-    );
+    const stdLibUri = URI.file(path.resolve(path.join(_dirname, '../res', STD_LIB_MODULE_NAME)));
+    services.shared.workspace.LibraryDocuments.mark(stdLibUri);
+    const stdLib = await services.shared.workspace.LangiumDocuments.getOrCreateDocument(stdLibUri);
 
     // load the document
     const langiumDocuments = services.shared.workspace.LangiumDocuments;
@@ -79,9 +79,12 @@ export async function loadDocument(
 
     // load additional model files
     const additionalDocs = await Promise.all(
-        additionalModelFiles.map((file) =>
-            services.shared.workspace.LangiumDocuments.getOrCreateDocument(URI.file(path.resolve(file))),
-        ),
+        additionalModelFiles.map((file) => {
+            // additional model files are plugin documents
+            const uri = URI.file(path.resolve(file));
+            services.shared.workspace.LibraryDocuments.mark(uri);
+            return services.shared.workspace.LangiumDocuments.getOrCreateDocument(uri);
+        }),
     );
 
     await services.shared.workspace.DocumentBuilder.build([stdLib, ...additionalDocs, document, ...importedDocuments], {

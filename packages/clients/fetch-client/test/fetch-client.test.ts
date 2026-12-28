@@ -1,4 +1,4 @@
-import { serialize } from '@zenstackhq/client-helpers/fetch';
+import { deserialize, serialize } from '@zenstackhq/client-helpers/fetch';
 import Decimal from 'decimal.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createClient, CrudError, CrudErrorCode } from '../src/index';
@@ -502,7 +502,7 @@ describe('createClient', () => {
     });
 
     describe('$transaction', () => {
-        it('POSTs to /$transaction/sequential with the operations array', async () => {
+        it('POSTs to /$transaction/sequential with the operations under "ops"', async () => {
             const results = [
                 { id: '1', email: 'alice@example.com' },
                 { id: '2', title: 'Hello' },
@@ -521,10 +521,12 @@ describe('createClient', () => {
             expect(init.headers['content-type']).toBe('application/json');
 
             const body = JSON.parse(init.body);
-            expect(body).toEqual([
-                { model: 'User', op: 'create', args: { data: { email: 'alice@example.com' } } },
-                { model: 'Post', op: 'create', args: { data: { title: 'Hello' } } },
-            ]);
+            expect(body).toEqual({
+                ops: [
+                    { model: 'User', op: 'create', args: { data: { email: 'alice@example.com' } } },
+                    { model: 'Post', op: 'create', args: { data: { title: 'Hello' } } },
+                ],
+            });
 
             expect(user).toEqual(results[0]);
             expect(post).toEqual(results[1]);
@@ -555,19 +557,41 @@ describe('createClient', () => {
             ]);
 
             const body = JSON.parse((mockFetch.mock.calls[0] ?? [])[1].body);
-            expect(body[0]).toMatchObject({ model: 'User', op: 'updateMany' });
-            expect(body[1]).toMatchObject({ model: 'Post', op: 'delete' });
+            expect(body.ops[0]).toMatchObject({ model: 'User', op: 'updateMany' });
+            expect(body.ops[1]).toMatchObject({ model: 'Post', op: 'delete' });
         });
 
-        it('marshals args with SuperJSON when special types are present', async () => {
+        it('does not include meta when args are plain JSON', async () => {
             mockFetch.mockResolvedValue({ ok: true, text: async () => makeResponseText([{ id: '1' }]) });
 
             const client = createClient(schema, { endpoint: ENDPOINT });
             await client.$transaction([{ model: 'User', op: 'findMany', args: { where: { id: '1' } } }]);
 
-            // Plain args – no meta expected
             const body = JSON.parse((mockFetch.mock.calls[0] ?? [])[1].body);
-            expect(body[0].args).toEqual({ where: { id: '1' } });
+            expect(body.meta).toBeUndefined();
+            expect(body.ops[0].args).toEqual({ where: { id: '1' } });
+        });
+
+        it('marshals args with SuperJSON when special types are present', async () => {
+            mockFetch.mockResolvedValue({ ok: true, text: async () => makeResponseText([[], { id: '1' }]) });
+
+            const createdAt = new Date('2025-01-15T00:00:00.000Z');
+            const client = createClient(schema, { endpoint: ENDPOINT });
+            await client.$transaction([
+                { model: 'User', op: 'findMany', args: { where: { id: '1' } } },
+                { model: 'User', op: 'create', args: { data: { email: 'a@test.com', createdAt } } } as any,
+            ]);
+
+            const body = JSON.parse((mockFetch.mock.calls[0] ?? [])[1].body);
+            // the top level stays an object with ops as an array (not spread into index keys)
+            expect(Array.isArray(body.ops)).toBe(true);
+            expect(body.ops).toHaveLength(2);
+            expect(body.meta?.serialization).toBeTruthy();
+
+            // the serialization metadata round-trips back to the original operations
+            const restored = deserialize({ ops: body.ops }, body.meta.serialization) as any;
+            expect(restored.ops[1].args.data.createdAt).toBeInstanceOf(Date);
+            expect(restored.ops[1].args.data.createdAt.toISOString()).toBe(createdAt.toISOString());
         });
 
         it('uses custom fetch in transaction', async () => {

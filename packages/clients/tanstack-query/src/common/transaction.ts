@@ -14,7 +14,7 @@ export function makeTransactionMutationFn<Schema extends SchemaDef>(endpoint: st
         const fetchInit = {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: marshal(operations),
+            body: marshal({ ops: operations }),
         };
         return fetcher<unknown[]>(reqUrl, fetchInit, fetch);
     };

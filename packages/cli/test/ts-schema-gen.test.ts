@@ -167,7 +167,8 @@ model Post {
                                     {
                                         name: 'onDelete',
                                         value: {
-                                            kind: 'literal',
+                                            kind: 'enum',
+                                            type: 'ReferentialAction',
                                             value: 'Cascade',
                                         },
                                     },
@@ -206,6 +207,115 @@ procedure getIds(): Int[]
                 returnArray: true,
             },
         });
+    });
+
+    it('generates custom function declarations', async () => {
+        const { schema } = await generateTsSchema(`
+model User {
+    id   Int    @id
+    name String
+    docs Doc[]
+    @@allow('read', isShort(name) || anyOwner(docs))
+}
+
+model Doc {
+    id      Int  @id
+    owner   User @relation(fields: [ownerId], references: [id])
+    ownerId Int
+    @@allow('read', owns(owner, this))
+}
+
+function isShort(s: String, max: Int?): Boolean
+function owns(user: User, doc: Doc): Boolean
+function anyOwner(docs: Doc[]): Boolean
+        `);
+
+        // only user-declared functions are generated, with ordered parameters
+        expect(schema.functions).toEqual({
+            isShort: {
+                params: [
+                    { name: 's', type: 'String' },
+                    { name: 'max', optional: true, type: 'Int' },
+                ],
+                returnType: 'Boolean',
+            },
+            owns: {
+                params: [
+                    { name: 'user', type: 'User' },
+                    { name: 'doc', type: 'Doc' },
+                ],
+                returnType: 'Boolean',
+            },
+            anyOwner: {
+                params: [{ name: 'docs', array: true, type: 'Doc' }],
+                returnType: 'Boolean',
+            },
+        });
+    });
+
+    it('generates the bodies of functions implemented in ZModel', async () => {
+        const { schema } = await generateTsSchema(`
+model User {
+    id          Int          @id
+    memberships Membership[]
+}
+
+model Membership {
+    id     Int  @id
+    user   User @relation(fields: [userId], references: [id])
+    userId Int
+    level  Int
+    @@allow('read', isMember(user.memberships, 1))
+}
+
+function isMember(memberships: Membership[], level: Int): Boolean {
+    memberships?[m, m.level >= level && level > 0]
+}
+        `);
+
+        // parameters are referenced as such, and they take precedence over the items' fields
+        expect(schema.functions).toEqual({
+            isMember: {
+                params: [
+                    { name: 'memberships', array: true, type: 'Membership' },
+                    { name: 'level', type: 'Int' },
+                ],
+                returnType: 'Boolean',
+                body: {
+                    kind: 'binary',
+                    op: '?',
+                    left: { kind: 'param', name: 'memberships' },
+                    binding: 'm',
+                    right: {
+                        kind: 'binary',
+                        op: '&&',
+                        left: {
+                            kind: 'binary',
+                            op: '>=',
+                            left: { kind: 'member', receiver: { kind: 'binding', name: 'm' }, members: ['level'] },
+                            right: { kind: 'param', name: 'level' },
+                        },
+                        right: {
+                            kind: 'binary',
+                            op: '>',
+                            left: { kind: 'param', name: 'level' },
+                            right: { kind: 'literal', value: 0 },
+                        },
+                    },
+                },
+            },
+        });
+    });
+
+    it('generates no functions when none are declared', async () => {
+        const { schema } = await generateTsSchema(`
+model User {
+    id   Int    @id
+    name String
+    @@allow('read', contains(name, 'a') && auth() != null)
+}
+        `);
+        expect(schema.functions).toBeUndefined();
     });
 
     it('merges fields and attributes from mixins', async () => {
@@ -819,7 +929,8 @@ model Post {
                                         {
                                             name: 'onDelete',
                                             value: {
-                                                kind: 'literal',
+                                                kind: 'enum',
+                                                type: 'ReferentialAction',
                                                 value: 'Cascade',
                                             },
                                         },
@@ -890,15 +1001,18 @@ model Post {
                                 type: 'PostStatus',
                                 items: [
                                     {
-                                        kind: 'literal',
+                                        kind: 'enum',
+                                        type: 'PostStatus',
                                         value: 'DRAFT',
                                     },
                                     {
-                                        kind: 'literal',
+                                        kind: 'enum',
+                                        type: 'PostStatus',
                                         value: 'ACTIVE',
                                     },
                                     {
-                                        kind: 'literal',
+                                        kind: 'enum',
+                                        type: 'PostStatus',
                                         value: 'CANCELLED',
                                     },
                                 ],
@@ -912,7 +1026,7 @@ model Post {
     });
 
     it('emits enum names (not @map values) when converting enums to arrays', async () => {
-        // enum values are represented by their names at runtime (TS values, auth(), Zod);
+        // enum values are represented by their names (TS values, auth(), Zod), typed with their enum;
         // the ORM's name mapper translates them to `@map`-ed values at SQL execution time
         const { schema } = await generateTsSchema(`
 enum PostStatus {
@@ -951,15 +1065,18 @@ model Post {
                                 type: 'PostStatus',
                                 items: [
                                     {
-                                        kind: 'literal',
+                                        kind: 'enum',
+                                        type: 'PostStatus',
                                         value: 'DRAFT',
                                     },
                                     {
-                                        kind: 'literal',
+                                        kind: 'enum',
+                                        type: 'PostStatus',
                                         value: 'ACTIVE',
                                     },
                                     {
-                                        kind: 'literal',
+                                        kind: 'enum',
+                                        type: 'PostStatus',
                                         value: 'CANCELLED',
                                     },
                                 ],
@@ -970,6 +1087,70 @@ model Post {
                 ],
             },
         ]);
+    });
+
+    it('emits enum member references as typed enum values', async () => {
+        const { schema } = await generateTsSchema(
+            `
+enum PostStatus {
+    DRAFT @map('draft')
+    ACTIVE @map('active')
+}
+
+model Post {
+    id     String     @id
+    status PostStatus @default(DRAFT)
+    tags   PostStatus[] @default([DRAFT, ACTIVE])
+
+    @@allow('read', status == ACTIVE)
+}
+            `,
+            'postgresql',
+        );
+
+        const post = schema.models['Post']!;
+
+        // inside an expression: a typed enum value
+        expect(post.attributes).toMatchObject([
+            {
+                name: '@@allow',
+                args: [
+                    { name: 'operation', value: { kind: 'literal', value: 'read' } },
+                    {
+                        name: 'condition',
+                        value: {
+                            kind: 'binary',
+                            op: '==',
+                            left: { kind: 'field', field: 'status' },
+                            right: { kind: 'enum', type: 'PostStatus', value: 'ACTIVE' },
+                        },
+                    },
+                ],
+            },
+        ]);
+
+        // attribute arguments too
+        expect(post.fields['status']?.attributes).toMatchObject([
+            { name: '@default', args: [{ value: { kind: 'enum', type: 'PostStatus', value: 'DRAFT' } }] },
+        ]);
+        expect(post.fields['tags']?.attributes).toMatchObject([
+            {
+                name: '@default',
+                args: [
+                    {
+                        value: {
+                            kind: 'array',
+                            items: [
+                                { kind: 'enum', type: 'PostStatus', value: 'DRAFT' },
+                                { kind: 'enum', type: 'PostStatus', value: 'ACTIVE' },
+                            ],
+                        },
+                    },
+                ],
+            },
+        ]);
+        // the field's default value holds the member name
+        expect(post.fields['status']?.default).toBe('DRAFT');
     });
 
     it('supports @@strict for type defs', async () => {

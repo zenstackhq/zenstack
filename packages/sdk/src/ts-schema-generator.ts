@@ -11,6 +11,8 @@ import {
     DataModelAttribute,
     Enum,
     Expression,
+    FunctionDecl,
+    FunctionParam,
     InvocationExpr,
     isArrayExpr,
     isBinaryExpr,
@@ -20,6 +22,8 @@ import {
     isDataSource,
     isEnum,
     isEnumField,
+    isFunctionDecl,
+    isFunctionParam,
     isInvocationExpr,
     isLiteralExpr,
     isMemberAccessExpr,
@@ -32,6 +36,7 @@ import {
     LiteralExpr,
     MemberAccessExpr,
     Procedure,
+    ProcedureParam,
     ReferenceExpr,
     TypeDef,
     UnaryExpr,
@@ -282,6 +287,21 @@ export class TsSchemaGenerator {
                     undefined,
                     undefined,
                     this.createAsConst(this.createProceduresObject(procedures)),
+                ),
+            );
+        }
+
+        // custom functions; a lite schema has no access policies, the only users of functions
+        // implemented in ZModel
+        const functions = model.declarations.filter(isFunctionDecl).filter((f) => !lite || !f.body);
+        if (functions.length > 0) {
+            members.push(
+                ts.factory.createPropertyDeclaration(
+                    undefined,
+                    'functions',
+                    undefined,
+                    undefined,
+                    this.createAsConst(this.createFunctionsObject(functions)),
                 ),
             );
         }
@@ -550,7 +570,7 @@ export class TsSchemaGenerator {
     }
 
     // Emits the `params` metadata for a parameterized computed field. Shape mirrors
-    // `ProcedureParam` (`Record<string, { name; type; array?; optional? }>`). It is read at
+    // `ParamDef` (`Record<string, { name; type; array?; optional? }>`). It is read at
     // runtime (to forward args), by the zod input-validation factory, and by the ORM types that
     // derive the query-time `args` and the implementation signature from it.
     private createFieldParamsObject(params: DataFieldParam[]) {
@@ -1215,26 +1235,55 @@ export class TsSchemaGenerator {
         );
     }
 
-    private createProcedureObject(proc: Procedure) {
-        const params = ts.factory.createObjectLiteralExpression(
-            proc.params.map((param) =>
+    private createParamObject(param: ProcedureParam | FunctionParam) {
+        return ts.factory.createObjectLiteralExpression([
+            ts.factory.createPropertyAssignment('name', ts.factory.createStringLiteral(param.name)),
+            ...(param.optional ? [ts.factory.createPropertyAssignment('optional', ts.factory.createTrue())] : []),
+            ...(param.type.array ? [ts.factory.createPropertyAssignment('array', ts.factory.createTrue())] : []),
+            ts.factory.createPropertyAssignment(
+                'type',
+                ts.factory.createStringLiteral(param.type.type ?? param.type.reference!.$refText),
+            ),
+        ]);
+    }
+
+    private createFunctionsObject(functions: FunctionDecl[]) {
+        return ts.factory.createObjectLiteralExpression(
+            functions.map((func) =>
                 ts.factory.createPropertyAssignment(
-                    param.name,
-                    ts.factory.createObjectLiteralExpression([
-                        ts.factory.createPropertyAssignment('name', ts.factory.createStringLiteral(param.name)),
-                        ...(param.optional
-                            ? [ts.factory.createPropertyAssignment('optional', ts.factory.createTrue())]
-                            : []),
-                        ...(param.type.array
-                            ? [ts.factory.createPropertyAssignment('array', ts.factory.createTrue())]
-                            : []),
-                        ts.factory.createPropertyAssignment(
-                            'type',
-                            ts.factory.createStringLiteral(param.type.type ?? param.type.reference!.$refText),
-                        ),
-                    ]),
+                    func.name,
+                    ts.factory.createObjectLiteralExpression(
+                        [
+                            // parameters are positional, so they're kept as an ordered list
+                            ts.factory.createPropertyAssignment(
+                                'params',
+                                ts.factory.createArrayLiteralExpression(
+                                    func.params.map((param) => this.createParamObject(param)),
+                                    true,
+                                ),
+                            ),
+                            ts.factory.createPropertyAssignment(
+                                'returnType',
+                                ts.factory.createStringLiteral(
+                                    func.returnType.type ?? func.returnType.reference!.$refText,
+                                ),
+                            ),
+                            // a function implemented in ZModel carries its body
+                            ...(func.body
+                                ? [ts.factory.createPropertyAssignment('body', this.createExpression(func.body))]
+                                : []),
+                        ],
+                        true,
+                    ),
                 ),
             ),
+            true,
+        );
+    }
+
+    private createProcedureObject(proc: Procedure) {
+        const params = ts.factory.createObjectLiteralExpression(
+            proc.params.map((param) => ts.factory.createPropertyAssignment(param.name, this.createParamObject(param))),
             true,
         );
 
@@ -1356,39 +1405,58 @@ export class TsSchemaGenerator {
         ]);
     }
 
-    private createArrayExpression(expr: ArrayExpr): any {
+    private getArrayExprType(expr: ArrayExpr) {
         const arrayResolved = expr.$resolvedType?.decl;
         const arrayType = typeof arrayResolved === 'string' ? arrayResolved : arrayResolved?.name;
         invariant(arrayType, 'Array type must be resolved to a string or declaration');
+        return arrayType;
+    }
+
+    private createArrayExpression(expr: ArrayExpr): any {
         return this.createExpressionUtilsCall('array', [
-            this.createLiteralNode(arrayType),
+            this.createLiteralNode(this.getArrayExprType(expr)),
             ts.factory.createArrayLiteralExpression(expr.items.map((item) => this.createExpression(item))),
         ]);
     }
 
     private createRefExpression(expr: ReferenceExpr): any {
         const target = expr.target.ref;
-        return match(target)
-            .when(isDataField, () =>
-                this.createExpressionUtilsCall('field', [this.createLiteralNode(expr.target.$refText)]),
-            )
-            .when(isEnumField, () => this.createLiteralExpression('StringLiteral', expr.target.$refText))
-            .when(isCollectionPredicateBinding, () =>
-                this.createExpressionUtilsCall('binding', [this.createLiteralNode(expr.target.$refText)]),
-            )
-            .when(isEnum, () =>
-                this.createExpressionUtilsCall('array', [
-                    this.createLiteralNode(expr.target.$refText),
-                    ts.factory.createArrayLiteralExpression(
-                        (target as Enum).fields.map((field) =>
-                            this.createLiteralExpression('StringLiteral', field.name),
+        return (
+            match(target)
+                .when(isDataField, () =>
+                    this.createExpressionUtilsCall('field', [this.createLiteralNode(expr.target.$refText)]),
+                )
+                .when(isEnumField, (field) =>
+                    this.createExpressionUtilsCall('enum', [
+                        this.createLiteralNode(field.$container.name),
+                        this.createLiteralNode(field.name),
+                    ]),
+                )
+                .when(isCollectionPredicateBinding, () =>
+                    this.createExpressionUtilsCall('binding', [this.createLiteralNode(expr.target.$refText)]),
+                )
+                // a parameter referenced in a function's body, which reads the argument the function is
+                // called with
+                .when(isFunctionParam, () =>
+                    this.createExpressionUtilsCall('param', [this.createLiteralNode(expr.target.$refText)]),
+                )
+                .when(isEnum, () =>
+                    this.createExpressionUtilsCall('array', [
+                        this.createLiteralNode(expr.target.$refText),
+                        ts.factory.createArrayLiteralExpression(
+                            (target as Enum).fields.map((field) =>
+                                this.createExpressionUtilsCall('enum', [
+                                    this.createLiteralNode((target as Enum).name),
+                                    this.createLiteralNode(field.name),
+                                ]),
+                            ),
                         ),
-                    ),
-                ]),
-            )
-            .otherwise(() => {
-                throw Error(`Unsupported reference type: ${expr.target.$refText}`);
-            });
+                    ]),
+                )
+                .otherwise(() => {
+                    throw Error(`Unsupported reference type: ${expr.target.$refText}`);
+                })
+        );
     }
 
     private createCallExpression(expr: InvocationExpr) {

@@ -24,6 +24,7 @@ import {
     FunctionParam,
     FunctionParamType,
     GeneratorDecl,
+    InternalAttribute,
     InvocationExpr,
     LiteralExpr,
     MemberAccessExpr,
@@ -239,7 +240,7 @@ ${ast.fields.map((x) => this.indent + this.generate(x)).join('\n')}${
         return this.attribute(ast);
     }
 
-    private attribute(ast: DataModelAttribute | DataFieldAttribute) {
+    private attribute(ast: DataModelAttribute | DataFieldAttribute | InternalAttribute) {
         const args = ast.args.length ? `(${ast.args.map((x) => this.generate(x)).join(', ')})` : '';
         return `${ast.decl.$refText}${args}`;
     }
@@ -296,7 +297,7 @@ ${ast.fields.map((x) => this.indent + this.generate(x)).join('\n')}${
         const { left: isLeftParenthesis, right: isRightParenthesis } = this.isParenthesesNeededForBinaryExpr(ast);
 
         const collectionPredicate = isCollectionPredicate
-            ? `[${ast.binding ? `${ast.binding}, ${rightExpr}` : rightExpr}]`
+            ? `[${ast.binding ? `${ast.binding.name}, ${rightExpr}` : rightExpr}]`
             : rightExpr;
 
         return `${isLeftParenthesis ? '(' : ''}${this.generate(ast.left)}${
@@ -354,14 +355,16 @@ ${ast.fields.map((x) => this.indent + this.generate(x)).join('\n')}${
 
     @gen(FunctionDecl)
     private _generateFunctionDecl(ast: FunctionDecl) {
-        return `function ${ast.name}(${ast.params.map((x) => this.generate(x)).join(', ')}) ${
-            ast.returnType ? ': ' + this.generate(ast.returnType) : ''
-        } {}`;
+        const params = ast.params.map((x) => this.generate(x)).join(', ');
+        const returnType = ast.returnType ? `: ${this.generate(ast.returnType)}` : '';
+        const body = ast.body ? ` {\n${this.indent}${this.generate(ast.body)}\n}` : '';
+        const attributes = ast.attributes.map((x) => ` ${this.attribute(x)}`).join('');
+        return `function ${ast.name}(${params})${returnType}${body}${attributes}`;
     }
 
     @gen(FunctionParam)
     private _generateFunctionParam(ast: FunctionParam) {
-        return `${ast.name}: ${this.generate(ast.type)}`;
+        return `${ast.name}: ${this.generate(ast.type)}${ast.optional ? '?' : ''}`;
     }
 
     @gen(FunctionParamType)

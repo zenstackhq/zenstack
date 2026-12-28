@@ -999,6 +999,87 @@ procedure echoOverview(o: Overview): Overview
             await rawClient.user.deleteMany();
         });
 
+        it('accepts operations wrapped in an "ops" envelope', async () => {
+            const handleRequest = makeHandler();
+
+            await rawClient.post.deleteMany();
+            await rawClient.user.deleteMany();
+
+            const r = await handleRequest({
+                method: 'post',
+                path: '/$transaction/sequential',
+                requestBody: {
+                    ops: [
+                        {
+                            model: 'User',
+                            op: 'create',
+                            args: { data: { id: 'txuser4', email: 'txuser4@abc.com' } },
+                        },
+                        { model: 'User', op: 'findMany', args: { where: { id: 'txuser4' } } },
+                    ],
+                },
+                client: rawClient,
+            });
+
+            expect(r.status).toBe(200);
+            expect(r.data).toHaveLength(2);
+            expect(r.data[0]).toMatchObject({ id: 'txuser4' });
+            expect(r.data[1]).toHaveLength(1);
+
+            await rawClient.user.deleteMany();
+        });
+
+        it('deserializes SuperJSON metadata at the "ops" envelope level', async () => {
+            const handleRequest = makeHandler();
+
+            await rawClient.post.deleteMany();
+            await rawClient.user.deleteMany();
+
+            const publishedAt = new Date('2025-02-20T00:00:00.000Z');
+            const serialized = SuperJSON.serialize({
+                ops: [
+                    { model: 'User', op: 'create', args: { data: { id: 'txuser5', email: 'txuser5@abc.com' } } },
+                    {
+                        model: 'Post',
+                        op: 'create',
+                        args: { data: { id: 'txpost5', title: 'Dated Post', authorId: 'txuser5', publishedAt } },
+                    },
+                ],
+            });
+            expect(serialized.meta).toBeTruthy();
+
+            const r = await handleRequest({
+                method: 'post',
+                path: '/$transaction/sequential',
+                requestBody: { ...(serialized.json as any), meta: { serialization: serialized.meta } },
+                client: rawClient,
+            });
+
+            expect(r.status).toBe(200);
+            expect(r.data).toHaveLength(2);
+            expect(r.data[1]).toMatchObject({ id: 'txpost5' });
+
+            const post = await (rawClient as any).post.findUnique({ where: { id: 'txpost5' } });
+            expect(post?.publishedAt instanceof Date).toBe(true);
+            expect((post?.publishedAt as Date).toISOString()).toBe(publishedAt.toISOString());
+
+            await rawClient.post.deleteMany();
+            await rawClient.user.deleteMany();
+        });
+
+        it('rejects an empty "ops" envelope', async () => {
+            const handleRequest = makeHandler();
+
+            const r = await handleRequest({
+                method: 'post',
+                path: '/$transaction/sequential',
+                requestBody: { ops: [] },
+                client: rawClient,
+            });
+            expect(r.status).toBe(400);
+            expect(r.error.message).toMatch(/non-empty array/i);
+        });
+
         it('rolls back all operations when one fails', async () => {
             const handleRequest = makeHandler();
 

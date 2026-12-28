@@ -14,7 +14,6 @@ import { CompletionItemKind, CompletionList, MarkupContent, type CompletionParam
 import {
     DataFieldAttribute,
     DataModelAttribute,
-    ReferenceExpr,
     StringLiteral,
     isArrayExpr,
     isAttribute,
@@ -29,7 +28,7 @@ import {
     isMemberAccessExpr,
     isTypeDef,
 } from './ast';
-import { getAttribute, isEnumFieldReference, isFromStdlib } from './utils';
+import { getAttribute, getFunctionExpressionContext, isFromStdlib } from './utils';
 import { ZModelCodeGenerator } from './zmodel-code-generator';
 
 export class ZModelCompletionProvider extends DefaultCompletionProvider {
@@ -197,17 +196,7 @@ export class ZModelCompletionProvider extends DefaultCompletionProvider {
 
         if (isFunctionDecl(node) && attrContextType) {
             // functions are excluded if they are not allowed in the current context
-            const funcExprContextAttr = getAttribute(node, '@@@expressionContext');
-            if (funcExprContextAttr && funcExprContextAttr.args[0]) {
-                const arg = funcExprContextAttr.args[0];
-                if (isArrayExpr(arg.value)) {
-                    return arg.value.items.some(
-                        (item) =>
-                            isEnumFieldReference(item) && (item as ReferenceExpr).target.$refText === attrContextType,
-                    );
-                }
-            }
-            return false;
+            return getFunctionExpressionContext(node).some((context) => context === attrContextType);
         }
 
         if (isDataField(node)) {

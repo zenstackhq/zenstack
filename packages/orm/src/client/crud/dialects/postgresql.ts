@@ -83,6 +83,11 @@ export class PostgresCrudDialect<Schema extends SchemaDef> extends LateralJoinDi
         return 'postgresql' as const;
     }
 
+    // enum columns have native enum types, which don't compare with text
+    protected override get enumsComparableWithText() {
+        return false;
+    }
+
     private overrideTypeParsers() {
         if (this.options.fixPostgresTimezone !== false && !PostgresCrudDialect.typeParserOverrideApplied) {
             PostgresCrudDialect.typeParserOverrideApplied = true;
@@ -415,6 +420,10 @@ export class PostgresCrudDialect<Schema extends SchemaDef> extends LateralJoinDi
         return this.eb.cast(expression, 'text') as unknown as T;
     }
 
+    override castJson<T extends Expression<any>>(expression: T): T {
+        return this.eb.cast(expression, 'jsonb') as unknown as T;
+    }
+
     override trimTextQuotes<T extends Expression<string>>(expression: T): T {
         return this.eb.fn('trim', [expression, sql.lit('"')]) as unknown as T;
     }
@@ -662,7 +671,20 @@ export class PostgresCrudDialect<Schema extends SchemaDef> extends LateralJoinDi
         return eb
             .selectFrom(
                 sql`(VALUES ${sql.join(
-                    rows.map((row) => sql`(${sql.join(row.map((v) => sql.val(v)))})`),
+                    rows.map(
+                        (row) =>
+                            sql`(${sql.join(
+                                row.map((v, i) =>
+                                    // PostgreSQL treats an untyped parameter as text, so binary data needs a cast
+                                    this.getSqlType(fields[i]!.type) === 'bytea' &&
+                                    !fields[i]!.array &&
+                                    v !== null &&
+                                    v !== undefined
+                                        ? sql`CAST(${sql.val(v)} AS bytea)`
+                                        : sql.val(v),
+                                ),
+                            )})`,
+                    ),
                     sql.raw(', '),
                 )})`.as('$values'),
             )

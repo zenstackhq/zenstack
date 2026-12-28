@@ -579,7 +579,7 @@ export interface FunctionDecl extends langium.AstNode {
     readonly $container: Model;
     readonly $type: 'FunctionDecl';
     attributes: Array<InternalAttribute>;
-    expression?: Expression;
+    body?: Expression;
     name: RegularID;
     params: Array<FunctionParam>;
     returnType: FunctionParamType;
@@ -588,7 +588,7 @@ export interface FunctionDecl extends langium.AstNode {
 export const FunctionDecl = {
     $type: 'FunctionDecl',
     attributes: 'attributes',
-    expression: 'expression',
+    body: 'body',
     name: 'name',
     params: 'params',
     returnType: 'returnType'
@@ -1484,8 +1484,8 @@ export class ZModelAstReflection extends langium.AbstractAstReflection {
                     name: FunctionDecl.attributes,
                     defaultValue: []
                 },
-                expression: {
-                    name: FunctionDecl.expression
+                body: {
+                    name: FunctionDecl.body
                 },
                 name: {
                     name: FunctionDecl.name

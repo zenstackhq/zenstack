@@ -57,7 +57,10 @@ export class ZModelValidator {
     constructor(protected readonly services: ZModelServices) {}
 
     checkModel(node: Model, accept: ValidationAcceptor): void {
-        new SchemaValidator(this.services.shared.workspace.LangiumDocuments).validate(node, accept);
+        new SchemaValidator(
+            this.services.shared.workspace.LangiumDocuments,
+            this.services.shared.workspace.LibraryDocuments,
+        ).validate(node, accept);
     }
 
     checkDataSource(node: DataSource, accept: ValidationAcceptor): void {
@@ -85,7 +88,7 @@ export class ZModelValidator {
     }
 
     checkExpression(node: Expression, accept: ValidationAcceptor): void {
-        new ExpressionValidator().validate(node, accept);
+        new ExpressionValidator(this.services.shared.workspace.LibraryDocuments).validate(node, accept);
     }
 
     checkFunctionInvocation(node: InvocationExpr, accept: ValidationAcceptor): void {
@@ -93,7 +96,7 @@ export class ZModelValidator {
     }
 
     checkFunctionDecl(node: FunctionDecl, accept: ValidationAcceptor): void {
-        new FunctionDeclValidator().validate(node, accept);
+        new FunctionDeclValidator(this.services.shared.workspace.LibraryDocuments).validate(node, accept);
     }
 
     checkProcedure(node: Procedure, accept: ValidationAcceptor): void {

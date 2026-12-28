@@ -3,7 +3,9 @@ import type {
     ArrayExpression,
     BinaryExpression,
     BindingExpression,
+    ParamExpression,
     CallExpression,
+    EnumValueExpression,
     Expression,
     FieldExpression,
     LiteralExpression,
@@ -19,6 +21,7 @@ export class ExpressionVisitor {
     visit(expr: Expression): VisitResult {
         return match(expr)
             .with({ kind: 'literal' }, (e) => this.visitLiteral(e))
+            .with({ kind: 'enum' }, (e) => this.visitEnumValue(e))
             .with({ kind: 'array' }, (e) => this.visitArray(e))
             .with({ kind: 'field' }, (e) => this.visitField(e))
             .with({ kind: 'member' }, (e) => this.visitMember(e))
@@ -26,12 +29,15 @@ export class ExpressionVisitor {
             .with({ kind: 'unary' }, (e) => this.visitUnary(e))
             .with({ kind: 'call' }, (e) => this.visitCall(e))
             .with({ kind: 'binding' }, (e) => this.visitBinding(e))
+            .with({ kind: 'param' }, (e) => this.visitParam(e))
             .with({ kind: 'this' }, (e) => this.visitThis(e))
             .with({ kind: 'null' }, (e) => this.visitNull(e))
             .exhaustive();
     }
 
     protected visitLiteral(_e: LiteralExpression): VisitResult {}
+
+    protected visitEnumValue(_e: EnumValueExpression): VisitResult {}
 
     protected visitArray(e: ArrayExpression): VisitResult {
         for (const item of e.items) {
@@ -71,6 +77,8 @@ export class ExpressionVisitor {
     }
 
     protected visitBinding(_e: BindingExpression): VisitResult {}
+
+    protected visitParam(_e: ParamExpression): VisitResult {}
 
     protected visitThis(_e: ThisExpression): VisitResult {}
 

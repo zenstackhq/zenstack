@@ -76,16 +76,51 @@ describe('Enum tests', () => {
                     id Int @id @default(autoincrement())
                 }
 
+                attribute @@check(_ condition: Boolean)
+
                 model Post {
                     id     String @id
                     status String
-                }
-
-                function Test(status: String): Void {
-                    status in PostStatus
+                    @@check(status in PostStatus)
                 }
             `,
                 /Enum reference can only be used with policy and validation attributes/,
+            );
+        });
+    });
+
+    describe('database values', () => {
+        const schema = (members: string) => `
+            datasource db {
+                provider = 'sqlite'
+                url      = 'file:./dev.db'
+            }
+
+            enum Status {
+                ${members}
+            }
+
+            model Post {
+                id     String @id
+                status Status
+            }
+        `;
+
+        it('accepts members with distinct database values', async () => {
+            await loadSchema(schema(`A @map('x')\n B @map('A')\n C`));
+        });
+
+        it('rejects a mapped name equal to the name of an unmapped member', async () => {
+            await loadSchemaWithError(
+                schema(`A @map('B')\n B`),
+                /Enum members "A" and "B" have the same database value "B"/,
+            );
+        });
+
+        it('rejects members mapped to the same name', async () => {
+            await loadSchemaWithError(
+                schema(`A @map('x')\n B @map(name: 'x')`),
+                /Enum members "A" and "B" have the same database value "x"/,
             );
         });
     });
