@@ -1783,6 +1783,13 @@ describe('applyMutation', () => {
             expect(await update(row, { price: { divide: 0 } })).toBeUndefined();
             expect(await update(row, { price: { divide: new Decimal(0) } })).toBeUndefined();
             expect(await update(row, { price: { increment: 'abc' } })).toBeUndefined();
+            expect(await update(row, { price: { increment: '' } })).toBeUndefined();
+        });
+
+        it('keeps the cached value when the result overflows or a BigInt operand cannot be parsed', async () => {
+            const row = { id: '1', rating: 1e308, big: 5n };
+            expect(await update(row, { rating: { multiply: 2 } })).toBeUndefined();
+            expect(await update(row, { big: { increment: '2.0' } })).toBeUndefined();
         });
 
         it('does not join decimals that are cached as strings', async () => {

@@ -379,7 +379,19 @@ function computeScalarUpdate(schema: SchemaDef, fieldDef: FieldDef, currentData:
         // arithmetic with null yields null, as in SQL
         return null;
     }
-    return computeArithmetic(op as ArithmeticOp, current, operand, fieldType === 'Int' || fieldType === 'BigInt');
+    try {
+        const result = computeArithmetic(
+            op as ArithmeticOp,
+            current,
+            operand,
+            fieldType === 'Int' || fieldType === 'BigInt',
+        );
+        // a float can overflow to `Infinity`, which the database would not store
+        return typeof result === 'number' && !Number.isFinite(result) ? SKIP_UPDATE : result;
+    } catch {
+        // `Decimal` or `BigInt` can't parse the operand, leave it to the server to reject it
+        return SKIP_UPDATE;
+    }
 }
 
 function computeArithmetic(op: ArithmeticOp, current: any, operand: any, isInteger: boolean) {
