@@ -4,6 +4,8 @@ import {
     type BinaryExpression,
     type CallExpression,
     type Expression,
+    type FieldDef,
+    type TypeDefDef,
     type FieldExpression,
     type MemberExpression,
     type UnaryExpression,
@@ -360,6 +362,11 @@ export function collectFieldRefs(expr: Expression): Set<string> {
  * the fields it changes. A rule is then skipped for data that sends none of
  * the fields it references: the update cannot change the rule's result.
  *
+ * Pass `options.defaults` when the data is a create payload: a field the data
+ * leaves out is then read as its default value, which the stored row will hold.
+ * A foreign key is not read as its default when the data sets its relation,
+ * which supplies the key instead (see `options.relationForeignKeys`).
+ *
  * Note: `@@validate` conditions are restricted by the ZModel compiler to
  * scalar fields of the same model only — relation fields are a compile error.
  * A flat field-name set is therefore sufficient.
@@ -377,9 +384,15 @@ export function addCustomValidation(
         /**
          * Maps each relation field to the foreign-key fields it sets. In partial mode, a
          * relation field in the data counts as sending its foreign keys, unless it holds
-         * only a nested `update`, which cannot change them.
+         * only a nested `update`, which cannot change them. With `defaults`, a foreign key
+         * whose relation field is in the data is not read as its default.
          */
         relationForeignKeys?: Record<string, readonly string[]>;
+        /**
+         * Values to read for fields the data leaves out, as the database fills them on create.
+         * See {@link getLiteralDefaults}.
+         */
+        defaults?: Record<string, unknown>;
     },
 ): z.ZodSchema {
     const attrs = attributes?.filter((a) => a.name === '@@validate');
@@ -414,6 +427,9 @@ export function addCustomValidation(
             message,
             path,
             options?.partial ? partialTriggers(expr, options.relationForeignKeys) : undefined,
+            options?.defaults
+                ? { values: options.defaults, relationForeignKeys: options.relationForeignKeys }
+                : undefined,
         );
     }
     return result;
@@ -482,6 +498,7 @@ function applyValidation(
     message: string | undefined,
     path: string[] | undefined,
     triggers: PartialTriggers | undefined,
+    defaults: CreateDefaults | undefined,
 ) {
     const options: Parameters<typeof schema.refine>[1] = {};
     if (message) {
@@ -494,8 +511,92 @@ function applyValidation(
         if (triggers && !partialDataTriggersRule(data, triggers)) {
             return true;
         }
-        return Boolean(evalExpression(data, expr));
+        return Boolean(evalExpression(withDefaults(data, defaults), expr));
     }, options);
+}
+
+type CreateDefaults = {
+    /** The default value of each field. */
+    values: Record<string, unknown>;
+    /** Maps each relation field to the foreign-key fields it sets. */
+    relationForeignKeys: Record<string, readonly string[]> | undefined;
+};
+
+/**
+ * Returns the literal default value of each field that has one, as the create stores it: a Json
+ * default (a JSON string in the schema) is parsed, and a DateTime default becomes a `Date`. A field
+ * of a primitive type (`type MyDate with DateTime`) is decoded by the type's base, which `typeDefs`
+ * gives. A default that the ORM or the database generates, such as `autoincrement()` or `now()`, is
+ * not a literal and is left out, and so is the default of an `@updatedAt` field, which the create
+ * fills with the current time instead. The default of a field stored as a date or a time of day
+ * only (`@db.Date`, `@db.Time`, `@db.Timetz`) is left out too: the database keeps only part of it,
+ * so the full `Date` would not compare like the stored value.
+ */
+const DATE_OR_TIME_ONLY_ATTRIBUTES = ['@db.Date', '@db.Time', '@db.Timetz'];
+
+export function getLiteralDefaults(fields: Record<string, FieldDef>, typeDefs?: Record<string, TypeDefDef>) {
+    const result: Record<string, unknown> = {};
+    for (const [name, fieldDef] of Object.entries(fields)) {
+        const value = fieldDef.default;
+        if (
+            fieldDef.updatedAt ||
+            fieldDef.attributes?.some((attr) => DATE_OR_TIME_ONLY_ATTRIBUTES.includes(attr.name)) ||
+            value === undefined ||
+            value === null ||
+            (typeof value === 'object' && !Array.isArray(value))
+        ) {
+            continue;
+        }
+        const type = typeDefs?.[fieldDef.type]?.base ?? fieldDef.type;
+        try {
+            result[name] = Array.isArray(value)
+                ? value.map((item) => decodeDefault(type, item))
+                : decodeDefault(type, value);
+        } catch {
+            // a default that cannot be decoded is left out and reads as missing
+        }
+    }
+    return result;
+}
+
+function decodeDefault(type: string, value: unknown) {
+    if (typeof value !== 'string') {
+        return value;
+    }
+    if (type === 'Json') {
+        return JSON.parse(value);
+    }
+    if (type === 'DateTime') {
+        const date = new Date(value);
+        if (isNaN(date.getTime())) {
+            throw new Error(`invalid DateTime default: ${value}`);
+        }
+        return date;
+    }
+    return value;
+}
+
+/**
+ * Fills the fields that `data` leaves out with their default values. A foreign key keeps no
+ * default when the data sets its relation, because the relation supplies the key.
+ */
+function withDefaults(data: unknown, defaults: CreateDefaults | undefined) {
+    if (!defaults || typeof data !== 'object' || data === null) {
+        return data;
+    }
+    const result: Record<string, unknown> = { ...data };
+    const setByRelation = new Set<string>();
+    for (const [relation, foreignKeys] of Object.entries(defaults.relationForeignKeys ?? {})) {
+        if (result[relation] !== undefined) {
+            foreignKeys.forEach((fk) => setByRelation.add(fk));
+        }
+    }
+    for (const [field, value] of Object.entries(defaults.values)) {
+        if (result[field] === undefined && !setByRelation.has(field)) {
+            result[field] = value;
+        }
+    }
+    return result;
 }
 
 function evalExpression(data: any, expr: Expression): unknown {
@@ -562,6 +663,52 @@ function evalUnary(data: any, expr: UnaryExpression) {
     }
 }
 
+/**
+ * Reads a value for an equality check: ABSENT counts as null, since an absent optional field and an
+ * explicit null are semantically equivalent.
+ */
+function absentAsNull(value: unknown) {
+    return value === ABSENT ? null : value;
+}
+
+/**
+ * Tells whether two values are equal for `==` and `!=`. Two dates are equal when their timestamps
+ * are, although they are different objects; other values use loose equality.
+ */
+function isLooseEqual(a: unknown, b: unknown) {
+    a = absentAsNull(a);
+    b = absentAsNull(b);
+    if (a instanceof Date && b instanceof Date) {
+        return a.getTime() === b.getTime();
+    }
+    return a == b;
+}
+
+/**
+ * Tells whether two values are the same, for list membership (`has`, `in` and the like). Two dates
+ * are the same when their timestamps are, a number and a bigint when their numeric values are (a
+ * BigInt default comes as a number), and a decimal and a number or another decimal when their
+ * decimal values are (a Decimal default comes as a number); other values use strict equality.
+ */
+function isSameValue(a: unknown, b: unknown) {
+    a = absentAsNull(a);
+    b = absentAsNull(b);
+    if (a instanceof Date && b instanceof Date) {
+        return a.getTime() === b.getTime();
+    }
+    if ((typeof a === 'bigint' && typeof b === 'number') || (typeof a === 'number' && typeof b === 'bigint')) {
+        return a == b;
+    }
+    if (isDecimalOperand(a) && isDecimalOperand(b) && (Decimal.isDecimal(a) || Decimal.isDecimal(b))) {
+        return new Decimal(a).equals(b);
+    }
+    return a === b;
+}
+
+function isDecimalOperand(value: unknown): value is Decimal | number {
+    return Decimal.isDecimal(value) || typeof value === 'number';
+}
+
 function evalBinary(data: any, expr: BinaryExpression) {
     const left = evalExpression(data, expr.left);
     const right = evalExpression(data, expr.right);
@@ -571,11 +718,9 @@ function evalBinary(data: any, expr: BinaryExpression) {
         case '||':
             return toBoolean(left) || toBoolean(right);
         case '==':
-            // Treat ABSENT the same as null for equality checks — an absent
-            // optional field and an explicit null are semantically equivalent.
-            return (left === ABSENT ? null : left) == (right === ABSENT ? null : right);
+            return isLooseEqual(left, right);
         case '!=':
-            return (left === ABSENT ? null : left) != (right === ABSENT ? null : right);
+            return !isLooseEqual(left, right);
         case '<':
         case '<=':
         case '>':
@@ -597,22 +742,22 @@ function evalBinary(data: any, expr: BinaryExpression) {
             if (!Array.isArray(left)) {
                 return false;
             }
-            return left.some((item) => item === right);
+            return left.some((item) => isSameValue(item, right));
         case '!':
             if (!Array.isArray(left)) {
                 return false;
             }
-            return left.every((item) => item === right);
+            return left.every((item) => isSameValue(item, right));
         case '^':
             if (!Array.isArray(left)) {
                 return false;
             }
-            return !left.some((item) => item === right);
+            return !left.some((item) => isSameValue(item, right));
         case 'in':
             if (!Array.isArray(right)) {
                 return false;
             }
-            return right.includes(left);
+            return right.some((item) => isSameValue(item, left));
         default:
             throw new SchemaFactoryError(`Unsupported binary operator: ${expr.op}`);
     }
@@ -732,13 +877,13 @@ function evalCall(data: any, expr: CallExpression) {
 
             const search = evalExpression(data, expr.args?.[1])!;
             if (f === 'has') {
-                return fieldArg.some((item) => item === search);
+                return fieldArg.some((item) => isSameValue(item, search));
             } else if (f === 'hasEvery') {
                 invariant(Array.isArray(search), 'hasEvery second argument must be an array');
-                return search.every((v) => fieldArg.some((item) => item === v));
+                return search.every((v) => fieldArg.some((item) => isSameValue(item, v)));
             } else {
                 invariant(Array.isArray(search), 'hasSome second argument must be an array');
-                return search.some((v) => fieldArg.some((item) => item === v));
+                return search.some((v) => fieldArg.some((item) => isSameValue(item, v)));
             }
         }
         case 'isEmpty': {

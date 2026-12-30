@@ -1778,11 +1778,31 @@ export class ZodSchemaFactory<
             }
         });
 
+        // a field the create leaves out gets its default, so rules read the default; a field the
+        // parent of a nested create supplies (`withoutFields`) gets no default
+        const validationOptions = {
+            defaults: Object.fromEntries(
+                Object.entries(ZodUtils.getLiteralDefaults(modelDef.fields, this.schema.typeDefs)).filter(
+                    ([field]) => !withoutFields.includes(field),
+                ),
+            ),
+            relationForeignKeys: this.getRelationForeignKeys(model),
+        };
         const uncheckedCreateSchema = this.extraValidationsEnabled
-            ? ZodUtils.addCustomValidation(z.strictObject(uncheckedVariantFields), modelDef.attributes)
+            ? ZodUtils.addCustomValidation(
+                  z.strictObject(uncheckedVariantFields),
+                  modelDef.attributes,
+                  undefined,
+                  validationOptions,
+              )
             : z.strictObject(uncheckedVariantFields);
         const checkedCreateSchema = this.extraValidationsEnabled
-            ? ZodUtils.addCustomValidation(z.strictObject(checkedVariantFields), modelDef.attributes)
+            ? ZodUtils.addCustomValidation(
+                  z.strictObject(checkedVariantFields),
+                  modelDef.attributes,
+                  undefined,
+                  validationOptions,
+              )
             : z.strictObject(checkedVariantFields);
 
         const result = !hasRelation

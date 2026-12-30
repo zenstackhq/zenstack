@@ -1,4 +1,5 @@
-import { createTestClient, loadSchemaWithError } from '@zenstackhq/testtools';
+import { createTestClient, getTestDbProvider, loadSchemaWithError } from '@zenstackhq/testtools';
+import Decimal from 'decimal.js';
 import { describe, expect, it } from 'vitest';
 
 describe('Custom validation tests', () => {
@@ -352,5 +353,302 @@ describe('Custom validation tests', () => {
         `,
             'second argument must be a string literal',
         );
+    });
+
+    it('reads a field a create leaves out as its default', async () => {
+        const db = await createTestClient(`
+model Doc {
+    id       Int     @id @default(autoincrement())
+    name     String?
+    approved Boolean @default(true)
+
+    @@validate(this.approved || this.name != null, 'needs a name unless approved')
+}
+
+model Draft {
+    id       Int     @id @default(autoincrement())
+    name     String?
+    approved Boolean @default(false)
+
+    @@validate(approved || name != null, 'a draft needs a name unless approved')
+}
+
+model Note {
+    id       Int     @id @default(autoincrement())
+    name     String?
+    archived Boolean @default(true)
+
+    @@validate(!archived || name != null, 'an archived note needs a name')
+}
+
+model Counter {
+    id    Int @id @default(autoincrement())
+    count Int @default(0)
+
+    @@validate(count > 0, 'count must be positive')
+}
+`);
+        await expect(db.doc.create({ data: {} })).resolves.toMatchObject({ approved: true, name: null });
+
+        await expect(db.draft.create({ data: {} })).toBeRejectedByValidation(['a draft needs a name unless approved']);
+        await expect(db.draft.createMany({ data: [{}] })).toBeRejectedByValidation([
+            'a draft needs a name unless approved',
+        ]);
+        await expect(db.draft.create({ data: { approved: true } })).resolves.toMatchObject({ approved: true });
+
+        await expect(db.note.create({ data: {} })).toBeRejectedByValidation(['an archived note needs a name']);
+        await expect(db.note.create({ data: { archived: false } })).resolves.toMatchObject({ archived: false });
+
+        await expect(db.counter.create({ data: {} })).toBeRejectedByValidation(['count must be positive']);
+        await expect(db.counter.create({ data: { count: 1 } })).resolves.toMatchObject({ count: 1 });
+    });
+
+    it('reads a generated default a create leaves out as missing', async () => {
+        const db = await createTestClient(`
+model Event {
+    id        Int      @id @default(autoincrement())
+    name      String?
+    createdAt DateTime @default(now())
+
+    @@validate(createdAt == null || name != null, 'needs a name')
+}
+`);
+        await expect(db.event.create({ data: {} })).resolves.toMatchObject({ name: null });
+    });
+
+    it('does not read a foreign key default when a relation sets the key', async () => {
+        const db = await createTestClient(`
+model Parent {
+    id       Int     @id
+    children Child[]
+}
+
+model Child {
+    id       Int     @id @default(autoincrement())
+    parent   Parent? @relation(fields: [parentId], references: [id])
+    parentId Int?    @default(0)
+
+    @@validate(parentId > 0, 'needs a parent')
+}
+`);
+        await expect(db.child.create({ data: {} })).toBeRejectedByValidation(['needs a parent']);
+
+        await db.parent.create({ data: { id: 1 } });
+        await expect(db.child.create({ data: { parent: { connect: { id: 1 } } } })).resolves.toMatchObject({
+            parentId: 1,
+        });
+        await expect(db.child.create({ data: { parent: { create: { id: 2 } } } })).resolves.toMatchObject({
+            parentId: 2,
+        });
+        await expect(
+            db.parent.update({ where: { id: 1 }, data: { children: { create: {} } }, include: { children: true } }),
+        ).resolves.toMatchObject({ children: [{ parentId: 1 }, { parentId: 1 }] });
+    });
+
+    it('reads a Json default as the value the create stores', async () => {
+        const db = await createTestClient(`
+model Flag {
+    id Int  @id @default(autoincrement())
+    a  Json @default("false")
+    b  Json
+
+    @@validate(a == null || a == b, 'a must equal b')
+}
+`);
+        await expect(db.flag.create({ data: { b: false } })).resolves.toMatchObject({ a: false, b: false });
+        await expect(db.flag.create({ data: { b: true } })).toBeRejectedByValidation(['a must equal b']);
+    });
+
+    it('reads a DateTime default as the value the create stores', async () => {
+        const db = await createTestClient(`
+model Period {
+    id    Int      @id @default(autoincrement())
+    start DateTime @default("2024-01-01T00:00:00.000Z")
+    end   DateTime
+
+    @@validate(start < end, 'start must be before end')
+}
+`);
+        await expect(db.period.create({ data: { end: new Date('2025-01-01T00:00:00.000Z') } })).resolves.toMatchObject({
+            start: new Date('2024-01-01T00:00:00.000Z'),
+        });
+        await expect(
+            db.period.create({ data: { end: new Date('2023-01-01T00:00:00.000Z') } }),
+        ).toBeRejectedByValidation(['start must be before end']);
+    });
+
+    it('compares a DateTime default with an equal date by timestamp', async () => {
+        const db = await createTestClient(`
+model Slot {
+    id Int      @id @default(autoincrement())
+    a  DateTime @default("2024-01-01T00:00:00.000Z")
+    b  DateTime
+
+    @@validate(a == b, 'a must equal b')
+}
+`);
+        await expect(db.slot.create({ data: { b: new Date('2024-01-01T00:00:00.000Z') } })).resolves.toMatchObject({
+            b: new Date('2024-01-01T00:00:00.000Z'),
+        });
+        await expect(db.slot.create({ data: { b: new Date('2025-01-01T00:00:00.000Z') } })).toBeRejectedByValidation([
+            'a must equal b',
+        ]);
+    });
+
+    // MySQL schema push does not map the default of a primitive type's field to its base type
+    it.skipIf(getTestDbProvider() === 'mysql')(
+        'reads a default of a primitive type as the value of its base type',
+        async () => {
+            const db = await createTestClient(`
+type MyDate with DateTime {
+    this DateTime
+}
+
+model Period {
+    id    Int    @id @default(autoincrement())
+    start MyDate @default("2024-01-01T00:00:00.000Z")
+    end   DateTime
+
+    @@validate(start < end, 'start must be before end')
+}
+`);
+            await expect(
+                db.period.create({ data: { end: new Date('2025-01-01T00:00:00.000Z') } }),
+            ).resolves.toMatchObject({ start: new Date('2024-01-01T00:00:00.000Z') });
+            await expect(
+                db.period.create({ data: { end: new Date('2023-01-01T00:00:00.000Z') } }),
+            ).toBeRejectedByValidation(['start must be before end']);
+        },
+    );
+
+    // MySQL does not allow a default on a JSON column, and see above
+    it.skipIf(getTestDbProvider() === 'mysql')('reads a default of a Json-based type as parsed JSON', async () => {
+        const db = await createTestClient(`
+type MyJson with Json {
+    this Json
+}
+
+model Flag {
+    id Int    @id @default(autoincrement())
+    a  MyJson @default("false")
+    b  Json
+
+    @@validate(a == b, 'a must equal b')
+}
+`);
+        await expect(db.flag.create({ data: { b: false } })).resolves.toMatchObject({ a: false, b: false });
+        await expect(db.flag.create({ data: { b: true } })).toBeRejectedByValidation(['a must equal b']);
+    });
+
+    it('does not read the default of an @updatedAt field', async () => {
+        const db = await createTestClient(`
+model Record {
+    id    Int      @id @default(autoincrement())
+    stamp DateTime @default("2000-01-01T00:00:00.000Z") @updatedAt
+    end   DateTime
+
+    @@validate(!(end < stamp), 'stamp must not be after end')
+}
+`);
+        // the create stores the current time in stamp, which is after end
+        await expect(
+            db.record.create({ data: { end: new Date('2005-01-01T00:00:00.000Z') } }),
+        ).toBeRejectedByValidation(['stamp must not be after end']);
+    });
+
+    // list types are only supported on PostgreSQL
+    it.skipIf(getTestDbProvider() !== 'postgresql')('compares DateTime list items by timestamp', async () => {
+        const db = await createTestClient(`
+model Calendar {
+    id     Int        @id @default(autoincrement())
+    dates  DateTime[]
+    target DateTime
+
+    @@validate(has(dates, target), 'dates must include target')
+}
+`);
+        await expect(
+            db.calendar.create({
+                data: { dates: [new Date('2024-01-01T00:00:00.000Z')], target: new Date('2024-01-01T00:00:00.000Z') },
+            }),
+        ).resolves.toMatchObject({ target: new Date('2024-01-01T00:00:00.000Z') });
+        await expect(
+            db.calendar.create({
+                data: { dates: [new Date('2024-01-01T00:00:00.000Z')], target: new Date('2025-01-01T00:00:00.000Z') },
+            }),
+        ).toBeRejectedByValidation(['dates must include target']);
+    });
+
+    it.skipIf(getTestDbProvider() !== 'postgresql')('does not read the default of a time-only field', async () => {
+        const db = await createTestClient(`
+model Shift {
+    id    Int      @id @default(autoincrement())
+    start DateTime @db.Time @default("1970-01-01T09:00:00.000Z")
+    end   DateTime @db.Time
+
+    @@validate(!(end < start), 'end must not be before start')
+}
+`);
+        // end is stored as 08:00, which is before the stored 09:00 start
+        await expect(db.shift.create({ data: { end: new Date('2025-01-01T08:00:00.000Z') } })).toBeRejectedByValidation(
+            ['end must not be before start'],
+        );
+    });
+
+    // list types are only supported on PostgreSQL
+    it.skipIf(getTestDbProvider() !== 'postgresql')('compares BigInt list items by numeric value', async () => {
+        const db = await createTestClient(
+            `
+model Bag {
+    id     Int      @id @default(autoincrement())
+    values BigInt[] @default([1])
+    target BigInt
+
+    @@validate(has(values, target), 'values must include target')
+}
+`,
+            // $pushSchema cannot create a BigInt list column with a default
+            { usePrismaPush: true },
+        );
+        await expect(db.bag.create({ data: { target: 1n } })).resolves.toMatchObject({ values: [1n] });
+        await expect(db.bag.create({ data: { target: 2n } })).toBeRejectedByValidation(['values must include target']);
+    });
+
+    // list types are only supported on PostgreSQL
+    it.skipIf(getTestDbProvider() !== 'postgresql')('does not equate a date with a number', async () => {
+        const db = await createTestClient(`
+model Log {
+    id    Int        @id @default(autoincrement())
+    dates DateTime[]
+
+    @@validate(!has(dates, 0), 'dates must not include 0')
+}
+`);
+        await expect(db.log.create({ data: { dates: [new Date(0)] } })).resolves.toMatchObject({
+            dates: [new Date(0)],
+        });
+    });
+
+    // list types are only supported on PostgreSQL
+    it.skipIf(getTestDbProvider() !== 'postgresql')('compares Decimal list items by value', async () => {
+        const db = await createTestClient(
+            `
+model Bag {
+    id     Int       @id @default(autoincrement())
+    values Decimal[] @default([1])
+    target Decimal
+
+    @@validate(has(values, target), 'values must include target')
+}
+`,
+            // $pushSchema cannot create a Decimal list column with a default
+            { usePrismaPush: true },
+        );
+        await expect(db.bag.create({ data: { target: new Decimal(1) } })).resolves.toMatchObject({
+            target: new Decimal(1),
+        });
+        await expect(db.bag.create({ data: { target: new Decimal('1.5') } })).toBeRejectedByValidation([
+            'values must include target',
+        ]);
     });
 });
