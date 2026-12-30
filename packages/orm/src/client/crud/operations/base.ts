@@ -48,6 +48,7 @@ import {
     isPrimitiveTypeDef,
     isRelationField,
     isScalarField,
+    isTypeDef,
     requireField,
     requireIdFields,
     requireModel,
@@ -989,8 +990,11 @@ export abstract class BaseOperationHandler<Schema extends SchemaDef> {
                     values[field] = this.dialect.transformInput(new Date(), 'DateTime', false, fieldDef);
                 } else if (fieldDef?.default !== undefined) {
                     let value = fieldDef.default;
-                    if (fieldDef.type === 'Json') {
-                        // Schema uses JSON string for default value of Json fields
+                    if (
+                        fieldDef.type === 'Json' ||
+                        (isTypeDef(this.schema, fieldDef.type) && !isPrimitiveTypeDef(this.schema, fieldDef.type))
+                    ) {
+                        // Schema uses JSON string for default value of Json fields and typed-JSON fields
                         if (fieldDef.array && Array.isArray(value)) {
                             value = value.map((v) => (typeof v === 'string' ? JSON.parse(v) : v));
                         } else if (typeof value === 'string') {
