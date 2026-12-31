@@ -591,4 +591,61 @@ describe('field-level policy tests', () => {
             expect(r.createdBy).toEqual('user1');
         });
     });
+
+    describe('null-valued field update policies', () => {
+        it('rejects field updates when the field-level update rule evaluates to NULL', async () => {
+            const db = await createPolicyTestClient(
+                `
+        type Auth {
+            id Int
+            admin Boolean?
+            @@auth
+        }
+
+        model Doc {
+            id Int @id @default(autoincrement())
+            title String
+            secret String @allow('update', auth().admin)
+            note String? @allow('update', note == 'editable')
+
+            @@allow('all', true)
+        }
+        `,
+            );
+
+            await db.$unuseAll().doc.create({ data: { id: 1, title: 'T', secret: 'S', note: null } });
+
+            // anonymous user: `auth().admin` is NULL
+            await expect(db.doc.update({ where: { id: 1 }, data: { secret: 'X' } })).toBeRejectedByPolicy();
+            await expect(db.doc.updateMany({ data: { secret: 'X' } })).toBeRejectedByPolicy();
+
+            // authenticated user without `admin` set: `auth().admin` is NULL
+            await expect(
+                db.$setAuth({ id: 1 }).doc.update({ where: { id: 1 }, data: { secret: 'X' } }),
+            ).toBeRejectedByPolicy();
+
+            // non-admin
+            await expect(
+                db.$setAuth({ id: 1, admin: false }).doc.update({ where: { id: 1 }, data: { secret: 'X' } }),
+            ).toBeRejectedByPolicy();
+
+            // column-dependent rule evaluating to NULL (`note` is NULL)
+            await expect(db.doc.update({ where: { id: 1 }, data: { note: 'X' } })).toBeRejectedByPolicy();
+
+            await expect(db.$unuseAll().doc.findUnique({ where: { id: 1 } })).resolves.toMatchObject({
+                secret: 'S',
+                note: null,
+            });
+
+            // unguarded fields are still updatable
+            await expect(db.doc.update({ where: { id: 1 }, data: { title: 'T2' } })).resolves.toMatchObject({
+                title: 'T2',
+            });
+
+            // admin can update
+            await expect(
+                db.$setAuth({ id: 1, admin: true }).doc.update({ where: { id: 1 }, data: { secret: 'X' } }),
+            ).resolves.toMatchObject({ secret: 'X' });
+        });
+    });
 });
