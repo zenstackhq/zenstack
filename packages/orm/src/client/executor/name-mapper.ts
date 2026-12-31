@@ -70,6 +70,7 @@ const ENUM_COMPARISON_OPERATORS = new Set(['=', '==', '!=', '<>', 'in', 'not in'
 export class QueryNameMapper extends OperationNodeTransformer {
     private readonly modelToTableMap = new Map<string, string>();
     private readonly fieldToColumnMap = new Map<string, string>();
+    private readonly modelsWithMappedColumns = new Set<string>();
     private readonly enumTypeMap = new Map<string, string>();
     // Maps implicit many-to-many join table names to their PostgreSQL schema
     private readonly joinTableSchemaMap = new Map<string, string>();
@@ -89,6 +90,7 @@ export class QueryNameMapper extends OperationNodeTransformer {
                 const mappedName = this.getMappedName(fieldDef);
                 if (mappedName) {
                     this.fieldToColumnMap.set(`${modelName}.${fieldDef.name}`, mappedName);
+                    this.modelsWithMappedColumns.add(modelName);
                 }
             }
         }
@@ -894,7 +896,7 @@ export class QueryNameMapper extends OperationNodeTransformer {
     }
 
     private hasMappedColumns(modelName: string) {
-        return [...this.fieldToColumnMap.keys()].some((key) => key.startsWith(modelName + '.'));
+        return this.modelsWithMappedColumns.has(modelName);
     }
 
     // convert a "from" node to a nested query if there are columns with name mapping
