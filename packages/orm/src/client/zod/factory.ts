@@ -56,6 +56,23 @@ import {
 import { cache } from './cache-decorator';
 
 /**
+ * `z.lazy` for a part of a schema that is only needed when the query uses it.
+ *
+ * Zod parses every key of an object, even absent ones. `optional()` then reads the inner schema's
+ * `optin`, which a plain `z.lazy` can only answer by running its getter, so an unused relation
+ * would still build the related model's schemas. Setting `optin` and `optout` up front avoids that.
+ *
+ * Only use this for schemas whose handling of a missing key is decided by the schema wrapping them,
+ * e.g. with `.optional()`.
+ */
+function deferSchema<T extends ZodType>(getter: () => T): z.ZodLazy<T> {
+    const schema = z.lazy(getter);
+    schema._zod.optin = undefined;
+    schema._zod.optout = undefined;
+    return schema;
+}
+
+/**
  * Create a factory for generating Zod schemas to validate ORM query inputs.
  */
 export function createQuerySchemaFactory<
@@ -355,9 +372,15 @@ export class ZodSchemaFactory<
             fields['where'] = where.optional();
         }
 
-        fields['select'] = this.makeSelectSchema(model, options).optional().nullable();
-        fields['include'] = this.makeIncludeSchema(model, options).optional().nullable();
-        fields['omit'] = this.makeOmitSchema(model).optional().nullable();
+        fields['select'] = deferSchema(() => this.makeSelectSchema(model, options))
+            .optional()
+            .nullable();
+        fields['include'] = deferSchema(() => this.makeIncludeSchema(model, options))
+            .optional()
+            .nullable();
+        fields['omit'] = deferSchema(() => this.makeOmitSchema(model))
+            .optional()
+            .nullable();
 
         if (!unique) {
             fields['skip'] = this.makeSkipSchema().optional();
@@ -366,9 +389,11 @@ export class ZodSchemaFactory<
             } else {
                 fields['take'] = this.makeTakeSchema().optional();
             }
-            fields['orderBy'] = this.orArray(this.makeOrderBySchema(model, true, false, options), true).optional();
-            fields['cursor'] = this.makeCursorSchema(model, options).optional();
-            fields['distinct'] = this.makeDistinctSchema(model).optional();
+            fields['orderBy'] = deferSchema(() =>
+                this.orArray(this.makeOrderBySchema(model, true, false, options), true),
+            ).optional();
+            fields['cursor'] = deferSchema(() => this.makeCursorSchema(model, options)).optional();
+            fields['distinct'] = deferSchema(() => this.makeDistinctSchema(model)).optional();
         }
 
         const baseSchema = z.strictObject(fields);
@@ -590,7 +615,7 @@ export class ZodSchemaFactory<
                     // Relation filters are not allowed for this field - use z.never()
                     fieldSchema = z.never();
                 } else {
-                    fieldSchema = z.lazy(() =>
+                    fieldSchema = deferSchema(() =>
                         this.makeWhereSchema(fieldDef.type, false, false, false, nextOpts).optional(),
                     );
 
@@ -714,15 +739,14 @@ export class ZodSchemaFactory<
 
         // logical operators
         fields['AND'] = this.orArray(
-            z.lazy(() => this.makeWhereSchema(model, false, withoutRelationFields, false, options)),
+            deferSchema(() => this.makeWhereSchema(model, false, withoutRelationFields, false, options)),
             true,
         ).optional();
-        fields['OR'] = z
-            .lazy(() => this.makeWhereSchema(model, false, withoutRelationFields, false, options))
+        fields['OR'] = deferSchema(() => this.makeWhereSchema(model, false, withoutRelationFields, false, options))
             .array()
             .optional();
         fields['NOT'] = this.orArray(
-            z.lazy(() => this.makeWhereSchema(model, false, withoutRelationFields, false, options)),
+            deferSchema(() => this.makeWhereSchema(model, false, withoutRelationFields, false, options)),
             true,
         ).optional();
 
@@ -805,9 +829,9 @@ export class ZodSchemaFactory<
             candidates.push(z.strictObject(fieldSchemas));
         }
 
-        const recursiveSchema = z
-            .lazy(() => this.makeTypedJsonFilterSchema(type, optional, false, allowedFilterKinds))
-            .optional();
+        const recursiveSchema = deferSchema(() =>
+            this.makeTypedJsonFilterSchema(type, optional, false, allowedFilterKinds),
+        ).optional();
         if (array) {
             // array filter
             candidates.push(
@@ -899,7 +923,7 @@ export class ZodSchemaFactory<
                 baseSchema,
                 optional,
                 () =>
-                    z.lazy(() =>
+                    deferSchema(() =>
                         this.makeEnumFilterSchema(enumName, optional, array, withAggregations, allowedFilterKinds),
                     ),
                 ['equals', 'in', 'notIn', 'not'],
@@ -1033,7 +1057,7 @@ export class ZodSchemaFactory<
         const schema = this.makeCommonPrimitiveFilterSchema(
             filterValueSchema,
             optional,
-            () => z.lazy(() => this.makeDateTimeFilterSchema(optional, withAggregations, allowedFilterKinds)),
+            () => deferSchema(() => this.makeDateTimeFilterSchema(optional, withAggregations, allowedFilterKinds)),
             withAggregations ? ['_count', '_min', '_max'] : undefined,
             allowedFilterKinds,
         );
@@ -1053,7 +1077,7 @@ export class ZodSchemaFactory<
         const components = this.makeCommonPrimitiveFilterComponents(
             z.boolean(),
             optional,
-            () => z.lazy(() => this.makeBooleanFilterSchema(optional, withAggregations, allowedFilterKinds)),
+            () => deferSchema(() => this.makeBooleanFilterSchema(optional, withAggregations, allowedFilterKinds)),
             ['equals', 'not'],
             withAggregations ? ['_count', '_min', '_max'] : undefined,
             allowedFilterKinds,
@@ -1159,7 +1183,7 @@ export class ZodSchemaFactory<
         const schema = this.makeCommonPrimitiveFilterSchema(
             this.makeScalarSchema(type),
             optional,
-            () => z.lazy(() => this.makeNumberFilterSchema(type, optional, withAggregations, allowedFilterKinds)),
+            () => deferSchema(() => this.makeNumberFilterSchema(type, optional, withAggregations, allowedFilterKinds)),
             withAggregations ? ['_count', '_avg', '_sum', '_min', '_max'] : undefined,
             allowedFilterKinds,
         );
@@ -1182,7 +1206,7 @@ export class ZodSchemaFactory<
             z.string(),
             optional,
             () =>
-                z.lazy(() =>
+                deferSchema(() =>
                     this.makeStringFilterSchema(
                         optional,
                         withAggregations,
@@ -1269,7 +1293,9 @@ export class ZodSchemaFactory<
                 }
                 // Check if the target model is allowed by slicing configuration
                 if (this.isModelAllowed(fieldDef.type)) {
-                    fields[field] = this.makeRelationSelectIncludeSchema(model, field, options).optional();
+                    fields[field] = deferSchema(() =>
+                        this.makeRelationSelectIncludeSchema(model, field, options),
+                    ).optional();
                 }
             } else {
                 if (this.options.allowQueryTimeOmitOverride === false && this.isFieldOmittedByConfig(model, field)) {
@@ -1314,12 +1340,8 @@ export class ZodSchemaFactory<
                                         .union([
                                             z.boolean(),
                                             z.strictObject({
-                                                where: this.makeWhereSchema(
-                                                    fieldDef.type,
-                                                    false,
-                                                    false,
-                                                    false,
-                                                    nextOpts,
+                                                where: deferSchema(() =>
+                                                    this.makeWhereSchema(fieldDef.type, false, false, false, nextOpts),
                                                 ),
                                             }),
                                         ])
@@ -1346,33 +1368,30 @@ export class ZodSchemaFactory<
             ...(fieldDef.array || fieldDef.optional
                 ? {
                       // to-many relations and optional to-one relations are filterable
-                      where: z
-                          .lazy(() => this.makeWhereSchema(fieldDef.type, false, false, false, nextOpts))
-                          .optional(),
+                      where: deferSchema(() =>
+                          this.makeWhereSchema(fieldDef.type, false, false, false, nextOpts),
+                      ).optional(),
                   }
                 : {}),
-            select: z
-                .lazy(() => this.makeSelectSchema(fieldDef.type, nextOpts))
+            select: deferSchema(() => this.makeSelectSchema(fieldDef.type, nextOpts))
                 .optional()
                 .nullable(),
-            include: z
-                .lazy(() => this.makeIncludeSchema(fieldDef.type, nextOpts))
+            include: deferSchema(() => this.makeIncludeSchema(fieldDef.type, nextOpts))
                 .optional()
                 .nullable(),
-            omit: z
-                .lazy(() => this.makeOmitSchema(fieldDef.type))
+            omit: deferSchema(() => this.makeOmitSchema(fieldDef.type))
                 .optional()
                 .nullable(),
             ...(fieldDef.array
                 ? {
                       // to-many relations can be ordered, skipped, taken, and cursor-located
-                      orderBy: z
-                          .lazy(() => this.orArray(this.makeOrderBySchema(fieldDef.type, true, false, nextOpts), true))
-                          .optional(),
+                      orderBy: deferSchema(() =>
+                          this.orArray(this.makeOrderBySchema(fieldDef.type, true, false, nextOpts), true),
+                      ).optional(),
                       skip: this.makeSkipSchema().optional(),
                       take: this.makeTakeSchema().optional(),
-                      cursor: this.makeCursorSchema(fieldDef.type, nextOpts).optional(),
-                      distinct: this.makeDistinctSchema(fieldDef.type).optional(),
+                      cursor: deferSchema(() => this.makeCursorSchema(fieldDef.type, nextOpts)).optional(),
+                      distinct: deferSchema(() => this.makeDistinctSchema(fieldDef.type)).optional(),
                   }
                 : {}),
         });
@@ -1456,7 +1475,9 @@ export class ZodSchemaFactory<
                 }
                 // Check if the target model is allowed by slicing configuration
                 if (this.isModelAllowed(fieldDef.type)) {
-                    fields[field] = this.makeRelationSelectIncludeSchema(model, field, options).optional();
+                    fields[field] = deferSchema(() =>
+                        this.makeRelationSelectIncludeSchema(model, field, options),
+                    ).optional();
                 }
             } else if (this.isParameterizedComputedField(fieldDef)) {
                 // a parameterized computed field is included by supplying its query-time `args`
@@ -1494,21 +1515,19 @@ export class ZodSchemaFactory<
             if (fieldDef.relation) {
                 // relations
                 if (withRelation && this.shouldIncludeRelations(options)) {
-                    fields[field] = z
-                        .lazy(() => {
-                            let relationOrderBy = this.makeOrderBySchema(
-                                fieldDef.type,
-                                withRelation,
-                                WithAggregation,
-                                nextOpts,
-                            );
-                            if (fieldDef.array) {
-                                // safeExtend drops existing refinements, so re-apply after extending
-                                relationOrderBy = refineAtMostOneKey(relationOrderBy.safeExtend({ _count: sort }));
-                            }
-                            return relationOrderBy;
-                        })
-                        .optional();
+                    fields[field] = deferSchema(() => {
+                        let relationOrderBy = this.makeOrderBySchema(
+                            fieldDef.type,
+                            withRelation,
+                            WithAggregation,
+                            nextOpts,
+                        );
+                        if (fieldDef.array) {
+                            // safeExtend drops existing refinements, so re-apply after extending
+                            relationOrderBy = refineAtMostOneKey(relationOrderBy.safeExtend({ _count: sort }));
+                        }
+                        return relationOrderBy;
+                    }).optional();
                 }
             } else {
                 // scalars
@@ -1621,9 +1640,15 @@ export class ZodSchemaFactory<
         const dataSchema = this.makeCreateDataSchema(model, false, [], false, options);
         const baseSchema = z.strictObject({
             data: dataSchema,
-            select: this.makeSelectSchema(model, options).optional().nullable(),
-            include: this.makeIncludeSchema(model, options).optional().nullable(),
-            omit: this.makeOmitSchema(model).optional().nullable(),
+            select: deferSchema(() => this.makeSelectSchema(model, options))
+                .optional()
+                .nullable(),
+            include: deferSchema(() => this.makeIncludeSchema(model, options))
+                .optional()
+                .nullable(),
+            omit: deferSchema(() => this.makeOmitSchema(model))
+                .optional()
+                .nullable(),
         });
         let schema: ZodType = this.mergePluginArgsSchema(baseSchema, 'create');
         schema = this.refineForSelectIncludeMutuallyExclusive(schema);
@@ -1653,8 +1678,12 @@ export class ZodSchemaFactory<
     ): ZodType<CreateManyAndReturnArgs<Schema, Model, Options, ExtQueryArgs>> {
         const base = this.makeCreateManyPayloadSchema(model, [], options);
         let result: ZodObject = base.extend({
-            select: this.makeSelectSchema(model, options).optional().nullable(),
-            omit: this.makeOmitSchema(model).optional().nullable(),
+            select: deferSchema(() => this.makeSelectSchema(model, options))
+                .optional()
+                .nullable(),
+            omit: deferSchema(() => this.makeOmitSchema(model))
+                .optional()
+                .nullable(),
         });
         result = this.mergePluginArgsSchema(result, 'createManyAndReturn');
         const schema = this.refineForSelectHasTruthyField(
@@ -1710,7 +1739,7 @@ export class ZodSchemaFactory<
                     }
                 }
 
-                let fieldSchema: ZodType = z.lazy(() =>
+                let fieldSchema: ZodType = deferSchema(() =>
                     this.makeRelationManipulationSchema(model, field, excludeFields, 'create', nextOpts),
                 );
 
@@ -1975,9 +2004,15 @@ export class ZodSchemaFactory<
         const baseSchema = z.strictObject({
             where: this.makeWhereSchema(model, true, false, false, options),
             data: this.makeUpdateDataSchema(model, [], false, options),
-            select: this.makeSelectSchema(model, options).optional().nullable(),
-            include: this.makeIncludeSchema(model, options).optional().nullable(),
-            omit: this.makeOmitSchema(model).optional().nullable(),
+            select: deferSchema(() => this.makeSelectSchema(model, options))
+                .optional()
+                .nullable(),
+            include: deferSchema(() => this.makeIncludeSchema(model, options))
+                .optional()
+                .nullable(),
+            omit: deferSchema(() => this.makeOmitSchema(model))
+                .optional()
+                .nullable(),
         });
         let schema: ZodType = this.mergePluginArgsSchema(baseSchema, 'update');
         schema = this.refineForSelectIncludeMutuallyExclusive(schema);
@@ -2012,8 +2047,12 @@ export class ZodSchemaFactory<
         // plugin extended args schema is merged in `makeUpdateManySchema`
         const baseSchema = this.makeUpdateManySchema(model, options) as unknown as ZodObject;
         let schema: ZodType = baseSchema.extend({
-            select: this.makeSelectSchema(model, options).optional().nullable(),
-            omit: this.makeOmitSchema(model).optional().nullable(),
+            select: deferSchema(() => this.makeSelectSchema(model, options))
+                .optional()
+                .nullable(),
+            omit: deferSchema(() => this.makeOmitSchema(model))
+                .optional()
+                .nullable(),
         });
         schema = this.refineForSelectOmitMutuallyExclusive(schema);
         schema = this.refineForSelectHasTruthyField(schema);
@@ -2030,9 +2069,15 @@ export class ZodSchemaFactory<
             where: this.makeWhereSchema(model, true, false, false, options),
             create: this.makeCreateDataSchema(model, false, [], false, options),
             update: this.makeUpdateDataSchema(model, [], false, options),
-            select: this.makeSelectSchema(model, options).optional().nullable(),
-            include: this.makeIncludeSchema(model, options).optional().nullable(),
-            omit: this.makeOmitSchema(model).optional().nullable(),
+            select: deferSchema(() => this.makeSelectSchema(model, options))
+                .optional()
+                .nullable(),
+            include: deferSchema(() => this.makeIncludeSchema(model, options))
+                .optional()
+                .nullable(),
+            omit: deferSchema(() => this.makeOmitSchema(model))
+                .optional()
+                .nullable(),
         });
         let schema: ZodType = this.mergePluginArgsSchema(baseSchema, 'upsert');
         schema = this.refineForSelectIncludeMutuallyExclusive(schema);
@@ -2086,9 +2131,9 @@ export class ZodSchemaFactory<
                         excludeFields.push(...oppositeFieldDef.relation.fields);
                     }
                 }
-                let fieldSchema: ZodType = z
-                    .lazy(() => this.makeRelationManipulationSchema(model, field, excludeFields, 'update', nextOpts))
-                    .optional();
+                let fieldSchema: ZodType = deferSchema(() =>
+                    this.makeRelationManipulationSchema(model, field, excludeFields, 'update', nextOpts),
+                ).optional();
                 // optional to-one relation can be null
                 if (fieldDef.optional && !fieldDef.array) {
                     fieldSchema = fieldSchema.nullable();
@@ -2193,9 +2238,15 @@ export class ZodSchemaFactory<
     ): ZodType<DeleteArgs<Schema, Model, Options, ExtQueryArgs>> {
         const baseSchema = z.strictObject({
             where: this.makeWhereSchema(model, true, false, false, options),
-            select: this.makeSelectSchema(model, options).optional().nullable(),
-            include: this.makeIncludeSchema(model, options).optional().nullable(),
-            omit: this.makeOmitSchema(model).optional().nullable(),
+            select: deferSchema(() => this.makeSelectSchema(model, options))
+                .optional()
+                .nullable(),
+            include: deferSchema(() => this.makeIncludeSchema(model, options))
+                .optional()
+                .nullable(),
+            omit: deferSchema(() => this.makeOmitSchema(model))
+                .optional()
+                .nullable(),
         });
         let schema: ZodType = this.mergePluginArgsSchema(baseSchema, 'delete');
         schema = this.refineForSelectIncludeMutuallyExclusive(schema);
