@@ -2726,11 +2726,16 @@ export abstract class BaseOperationHandler<Schema extends SchemaDef> {
         return result.rows[0];
     }
 
-    protected mutationNeedsReadBack(model: string, args: any) {
+    /**
+     * @param policyChecksReturning Set when the caller relies on policy enforcement to check the rows
+     * returned by the mutation itself, and handles its rejection, so having policies doesn't by itself
+     * require a read back.
+     */
+    protected mutationNeedsReadBack(model: string, args: any, policyChecksReturning = false) {
         const idFields = requireIdFields(this.schema, model);
-        if (this.hasPolicyEnabled) {
+        if (this.hasPolicyEnabled && !policyChecksReturning) {
             // TODO: refactor this check
-            // policy enforcement always requires read back
+            // policy enforcement requires read back unless the caller handles it
             return { needReadBack: true, selectedFields: idFields };
         }
 
@@ -2779,6 +2784,9 @@ export abstract class BaseOperationHandler<Schema extends SchemaDef> {
 
         if (allFieldsSelected.some((f) => relationFields.includes(f) || computedFields.includes(f))) {
             // relation or computed field selected, need read back
+            return { needReadBack: true, selectedFields: idFields };
+        } else if (this.hasPolicyEnabled && allFieldsSelected.every((f) => idFields.includes(f))) {
+            // policy enforcement doesn't check readability when only id fields are returned
             return { needReadBack: true, selectedFields: idFields };
         } else {
             return { needReadBack: false, selectedFields: allFieldsSelected };

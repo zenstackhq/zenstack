@@ -1,6 +1,7 @@
 import type { SchemaDef } from '@zenstackhq/schema';
 import { match } from 'ts-pattern';
-import { createRejectedByPolicyError, RejectedByPolicyReason } from '../../errors';
+import { createRejectedByPolicyError, ORMError, RejectedByPolicyReason } from '../../errors';
+import { ZenStackQueryExecutor } from '../../executor/zenstack-query-executor';
 import { getIdValues } from '../../query-utils';
 import { BaseOperationHandler } from './base';
 
@@ -23,14 +24,37 @@ export class CreateOperationHandler<Schema extends SchemaDef> extends BaseOperat
     }
 
     private async runCreate(args: any) {
-        // analyze if we need to read back the created record, or just return the create result
-        const { needReadBack, selectedFields } = this.mutationNeedsReadBack(this.model, args);
-
         // analyze if the create involves nested creates
         const needsNestedCreate = this.needsNestedCreate(args.data);
 
-        const result = await this.safeTransactionIf(needReadBack || needsNestedCreate, async (tx) => {
-            const createResult = await this.create(tx, this.model, args.data, undefined, false, selectedFields);
+        // Analyze if we need to read back the created record, or just return the create result. With
+        // nested creates, policies have to be checked by reading back after those are done, because
+        // read policies can depend on the related records. The same goes for entity mutation hooks: see
+        // `mayInvolveEntityMutationHooks`.
+        const { needReadBack, selectedFields } = this.mutationNeedsReadBack(
+            this.model,
+            args,
+            !needsNestedCreate && !this.mayInvolveEntityMutationHooks,
+        );
+
+        // whether policy enforcement checks that the record is readable as part of the insert
+        const policyChecksInsert = this.hasPolicyEnabled && !needReadBack && !needsNestedCreate;
+
+        // With `policyChecksInsert`, the transaction has to be started here: otherwise the query executor
+        // starts one for the insert, and rolls it back when the record is not readable.
+        const needsTransaction = needReadBack || needsNestedCreate || policyChecksInsert;
+
+        const result = await this.safeTransactionIf(needsTransaction, async (tx) => {
+            let createResult: unknown;
+            try {
+                createResult = await this.create(tx, this.model, args.data, undefined, false, selectedFields);
+            } catch (err) {
+                if (policyChecksInsert && this.isCannotReadBackError(err)) {
+                    // the record is created but not readable: keep it, the error is thrown below
+                    return undefined;
+                }
+                throw err;
+            }
 
             if (needReadBack) {
                 return this.readUnique(tx, this.model, {
@@ -53,6 +77,31 @@ export class CreateOperationHandler<Schema extends SchemaDef> extends BaseOperat
         }
 
         return result;
+    }
+
+    /**
+     * Whether the create may trigger entity mutation hooks, or be made by one. Letting policy enforcement
+     * check the insert is not safe then:
+     * - The client given to a hook that runs after commit is still marked as being in a transaction. We
+     *   wouldn't start one, so the query executor would, and it'd roll back an unreadable record.
+     * - A hook's own create can fail with the same error as the insert. That has to roll everything back,
+     *   but we couldn't tell it from the insert's error.
+     */
+    private get mayInvolveEntityMutationHooks() {
+        const executor = this.kysely.getExecutor();
+        return (
+            (this.options.plugins ?? []).some((plugin) => plugin.onEntityMutation) ||
+            // a hook's client, which may have had the hook's plugin removed
+            (executor instanceof ZenStackQueryExecutor && executor.mutationHooksSuppressed)
+        );
+    }
+
+    private isCannotReadBackError(err: unknown) {
+        return (
+            err instanceof ORMError &&
+            err.rejectedByPolicyReason === RejectedByPolicyReason.CANNOT_READ_BACK &&
+            err.model === this.model
+        );
     }
 
     private runCreateMany(args?: any) {

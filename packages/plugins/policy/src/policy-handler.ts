@@ -20,11 +20,13 @@ import {
     expressionBuilder,
     ExpressionWrapper,
     FromNode,
+    FunctionNode,
     IdentifierNode,
     InsertQueryNode,
     JoinNode,
     OperationNodeTransformer,
     OperatorNode,
+    OrNode,
     ParensNode,
     PrimitiveValueListNode,
     RawNode,
@@ -35,6 +37,7 @@ import {
     SelectQueryNode,
     sql,
     TableNode,
+    UnaryOperationNode,
     UpdateQueryNode,
     ValueListNode,
     ValueNode,
@@ -70,6 +73,9 @@ export type CrudQueryNode = SelectQueryNode | InsertQueryNode | UpdateQueryNode 
 export type MutationQueryNode = InsertQueryNode | UpdateQueryNode | DeleteQueryNode;
 
 type FieldLevelPolicyOperations = Exclude<CRUD_EXT, 'create' | 'delete'>;
+
+// extra column returned by inserts, telling if the row passes the read policies
+const READABLE_FLAG = '$readable';
 
 export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransformer {
     private readonly dialect: BaseCrudDialect<Schema>;
@@ -143,7 +149,13 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
 
         // #region mutation execution
 
-        const result = await proceed(this.transformNode(node));
+        // when possible, check readability in the mutation's RETURNING clause to save a read back query
+        const returningReadFilter = this.getReturningReadFilter(node, mutationModel);
+        const result = await proceed(
+            returningReadFilter
+                ? this.transformInsertWithReadableCheck(node as InsertQueryNode, returningReadFilter)
+                : this.transformNode(node),
+        );
 
         // #endregion
 
@@ -161,7 +173,12 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
             // no need to check read back
             return this.postProcessMutationResult(result, node);
         } else {
-            const readBackResult = await this.processReadBack(node, result, proceed);
+            const readBackResult =
+                // the flag is missing if the RETURNING clause was replaced further down, e.g. to load
+                // entities for after-mutation hooks
+                returningReadFilter && result.rows.every((row) => READABLE_FLAG in row)
+                    ? this.filterReadableRows(result)
+                    : await this.processReadBack(node, result, proceed);
             if (readBackResult.rows.length !== result.rows.length) {
                 throw createRejectedByPolicyError(
                     mutationModel,
@@ -275,40 +292,10 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
             return;
         }
 
-        // For each side, count the constrained participants that are updatable. A plain
-        // `SELECT <filter> ... IN (...)` would return one row per matching participant, which
-        // scalar subquery positions reject on some databases and which would only verify a single
-        // participant on others. Aggregating to a single `COUNT(*)` row verifies every participant:
-        // a participant is only counted if it exists and is updatable, so any missing or
-        // non-updatable participant lowers the count below the number of distinct values.
-        const result = await proceed({
-            kind: 'SelectQueryNode',
-            selections: sides.map((side, index) =>
-                SelectionNode.create(
-                    AliasNode.create(
-                        this.eb
-                            .selectFrom(side.model)
-                            .where(this.eb(this.eb.ref(`${side.model}.${side.idField}`), 'in', side.values!))
-                            .where(() => new ExpressionWrapper(this.buildM2mSidePolicyFilter(side.model, side.field)))
-                            .select((eb) => eb.fn('COUNT', [eb.lit(1)]).as('_'))
-                            .toOperationNode(),
-                        IdentifierNode.create(`$condition${index}`),
-                    ),
-                ),
-            ),
-        } satisfies SelectQueryNode);
-
-        for (const [index, side] of sides.entries()) {
-            const distinctValues = new Set(side.values!).size;
-            const updatableCount = Number(result.rows[0]?.[`$condition${index}`] ?? 0);
-            if (updatableCount < distinctValues) {
-                throw createRejectedByPolicyError(
-                    side.model,
-                    RejectedByPolicyReason.NO_ACCESS,
-                    `many-to-many relation participant model "${side.model}" not updatable`,
-                );
-            }
-        }
+        await this.checkManyToManySidesUpdatable(
+            sides.map((side) => ({ ...side, values: [...new Set(side.values)] })),
+            proceed,
+        );
     }
 
     /**
@@ -840,6 +827,7 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
         model: string,
         alias: string | undefined,
         operation: FieldLevelPolicyOperations,
+        extraFilter?: OperationNode,
     ) {
         let hasPolicies = false;
         const modelDef = QueryUtils.requireModel(this.client.$schema, model);
@@ -868,10 +856,11 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
             hasPolicies = true;
         }
 
+        const filters = [extraFilter, modelPolicyFilter].filter((f) => !!f).filter((f) => !isTrueNode(f));
         const nestedQuery: SelectQueryNode = {
             kind: 'SelectQueryNode',
             from: FromNode.create([TableNode.create(model)]),
-            where: isTrueNode(modelPolicyFilter) ? undefined : WhereNode.create(modelPolicyFilter),
+            where: filters.length > 0 ? WhereNode.create(conjunction(this.dialect, filters)) : undefined,
             selections,
         };
 
@@ -995,11 +984,11 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
         const valueRows = node.values ? this.unwrapCreateValueRows(node.values, fields) : [[]];
 
         if (isManyToManyJoinTable) {
-            for (const values of valueRows) {
+            if (valueRows.length > 0) {
                 await this.enforcePreCreatePolicyForManyToManyJoinTable(
                     mutationModel,
                     fields,
-                    values.map((v) => v.node),
+                    valueRows.map((values) => values.map((v) => v.node)),
                     proceed,
                 );
             }
@@ -1028,7 +1017,7 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
     private async enforcePreCreatePolicyForManyToManyJoinTable(
         tableName: string,
         fields: string[],
-        values: OperationNode[],
+        rows: OperationNode[][],
         proceed: ProceedKyselyQueryFunction,
     ) {
         const m2m = this.resolveManyToManyJoinTable(tableName);
@@ -1037,54 +1026,75 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
         // m2m create requires both sides to be updatable
         invariant(fields.includes('A') && fields.includes('B'), 'many-to-many join table must have A and B fk fields');
 
-        const aIndex = fields.indexOf('A');
-        const aNode = values[aIndex]!;
-        const bIndex = fields.indexOf('B');
-        const bNode = values[bIndex]!;
-        invariant(ValueNode.is(aNode) && ValueNode.is(bNode), 'A and B values must be ValueNode');
+        const sides = [
+            { column: 'A', model: m2m.firstModel, field: m2m.firstField, idField: m2m.firstIdField },
+            { column: 'B', model: m2m.secondModel, field: m2m.secondField, idField: m2m.secondIdField },
+        ].map((side) => {
+            const index = fields.indexOf(side.column);
+            const values = rows.map((row) => {
+                const node = row[index]!;
+                invariant(ValueNode.is(node), 'A and B values must be ValueNode');
+                invariant(
+                    node.value !== null && node.value !== undefined,
+                    `${side.column} value cannot be null or undefined`,
+                );
+                return node.value;
+            });
+            return { ...side, values: [...new Set(values)] };
+        });
 
-        const aValue = aNode.value;
-        const bValue = bNode.value;
-        invariant(aValue !== null && aValue !== undefined, 'A value cannot be null or undefined');
-        invariant(bValue !== null && bValue !== undefined, 'B value cannot be null or undefined');
+        await this.checkManyToManySidesUpdatable(sides, proceed);
+    }
 
-        const eb = expressionBuilder<any, any>();
-
-        const filterA = this.buildM2mSidePolicyFilter(m2m.firstModel, m2m.firstField);
-        const queryA = eb
-            .selectFrom(m2m.firstModel)
-            .where(eb(eb.ref(`${m2m.firstModel}.${m2m.firstIdField}`), '=', aValue))
-            .select(() => new ExpressionWrapper(filterA).as('_'));
-
-        const filterB = this.buildM2mSidePolicyFilter(m2m.secondModel, m2m.secondField);
-        const queryB = eb
-            .selectFrom(m2m.secondModel)
-            .where(eb(eb.ref(`${m2m.secondModel}.${m2m.secondIdField}`), '=', bValue))
-            .select(() => new ExpressionWrapper(filterB).as('_'));
-
-        // select both conditions in one query
-        const queryNode: SelectQueryNode = {
+    /**
+     * Checks that all the given participants of an implicit many-to-many relation are updatable, with
+     * one query for all of them. `values` are the distinct ids of a side's participants.
+     */
+    private async checkManyToManySidesUpdatable(
+        sides: { model: string; field: string; idField: string; values: unknown[] }[],
+        proceed: ProceedKyselyQueryFunction,
+    ) {
+        // For each side, count the participants that are updatable. A plain
+        // `SELECT <filter> ... IN (...)` would return one row per matching participant, which
+        // scalar subquery positions reject on some databases and which would only verify a single
+        // participant on others. Aggregating to a single `COUNT(*)` row verifies every participant:
+        // a participant is only counted if it exists and is updatable, so any missing or
+        // non-updatable participant lowers the count below the number of distinct values.
+        const result = await proceed({
             kind: 'SelectQueryNode',
-            selections: [
-                SelectionNode.create(AliasNode.create(queryA.toOperationNode(), IdentifierNode.create('$conditionA'))),
-                SelectionNode.create(AliasNode.create(queryB.toOperationNode(), IdentifierNode.create('$conditionB'))),
-            ],
-        };
+            selections: sides.map((side, index) =>
+                SelectionNode.create(
+                    AliasNode.create(
+                        this.eb
+                            .selectFrom(side.model)
+                            .where(this.eb(this.eb.ref(`${side.model}.${side.idField}`), 'in', side.values))
+                            .where(() => new ExpressionWrapper(this.buildM2mSidePolicyFilter(side.model, side.field)))
+                            .select((eb) => eb.fn('COUNT', [eb.lit(1)]).as('_'))
+                            .toOperationNode(),
+                        IdentifierNode.create(`$condition${index}`),
+                    ),
+                ),
+            ),
+        } satisfies SelectQueryNode);
 
-        const result = await proceed(queryNode);
-        if (!result.rows[0]?.$conditionA) {
-            throw createRejectedByPolicyError(
-                m2m.firstModel,
-                RejectedByPolicyReason.NO_ACCESS,
-                `many-to-many relation participant model "${m2m.firstModel}" not updatable`,
-            );
-        }
-        if (!result.rows[0]?.$conditionB) {
-            throw createRejectedByPolicyError(
-                m2m.secondModel,
-                RejectedByPolicyReason.NO_ACCESS,
-                `many-to-many relation participant model "${m2m.secondModel}" not updatable`,
-            );
+        for (const [index, side] of sides.entries()) {
+            const updatableCount = Number(result.rows[0]?.[`$condition${index}`] ?? 0);
+            if (updatableCount < side.values.length) {
+                if (side.values.length > 1) {
+                    // Values that differ in JS can be the same id to the database (e.g. `1` and `'1'`, equal
+                    // `Date` objects, or strings under a case-insensitive collation), which lowers the count
+                    // too. Check them one by one to tell, throwing at the first that's not updatable.
+                    for (const value of side.values) {
+                        await this.checkManyToManySidesUpdatable([{ ...side, values: [value] }], proceed);
+                    }
+                    continue;
+                }
+                throw createRejectedByPolicyError(
+                    side.model,
+                    RejectedByPolicyReason.NO_ACCESS,
+                    `many-to-many relation participant model "${side.model}" not updatable`,
+                );
+            }
         }
     }
 
@@ -1207,16 +1217,66 @@ export class PolicyHandler<Schema extends SchemaDef> extends OperationNodeTransf
         // do a select (with policy) in place of returning
         const { mutationModel } = this.getMutationModel(node);
         const idConditions = this.buildIdConditions(mutationModel, result.rows);
-        const policyFilter = this.buildPolicyFilter(mutationModel, undefined, 'read');
 
+        // Select from a nested query that applies both model-level and field-level read policies. The id
+        // conditions go inside it, because field-level policies can hide the id fields outside.
+        const { query: from } = this.createSelectAllFieldsWithPolicies(mutationModel, undefined, 'read', idConditions);
         const select: SelectQueryNode = {
             kind: 'SelectQueryNode',
-            from: FromNode.create([TableNode.create(mutationModel)]),
-            where: WhereNode.create(conjunction(this.dialect, [idConditions, policyFilter])),
-            selections: node.returning.selections,
+            from: FromNode.create([from]),
+            selections: this.transformNode(node.returning).selections,
         };
-        const selectResult = await proceed(select);
-        return selectResult;
+        return proceed(select);
+    }
+
+    /**
+     * Gets the read policy filter to evaluate in the RETURNING clause of an insert, or `undefined` if
+     * the inserted rows have to be read back with a separate query instead.
+     *
+     * RETURNING sees the inserted row itself, but subqueries in it don't see the insert's effects, so
+     * this is limited to filters made only of the row's own columns and constants.
+     */
+    private getReturningReadFilter(node: MutationQueryNode, mutationModel: string): OperationNode | undefined {
+        if (!InsertQueryNode.is(node) || !this.dialect.supportsReturning) {
+            return undefined;
+        }
+        if (!QueryUtils.getModel(this.client.$schema, mutationModel)) {
+            // many-to-many join table
+            return undefined;
+        }
+        if (!node.returning || this.onlyReturningId(node) || node.onConflict || node.onDuplicateKey) {
+            return undefined;
+        }
+        if (!node.returning.selections.every((s) => isPlainColumnSelection(s.selection))) {
+            return undefined;
+        }
+        if (this.hasFieldLevelPolicies(mutationModel, 'read')) {
+            return undefined;
+        }
+        const filter = this.buildPolicyFilter(mutationModel, undefined, 'read');
+        return isRowLocalFilter(filter, mutationModel) ? filter : undefined;
+    }
+
+    private transformInsertWithReadableCheck(node: InsertQueryNode, readFilter: OperationNode): InsertQueryNode {
+        const transformed = this.transformNode(node);
+        return {
+            ...transformed,
+            returning: ReturningNode.create([
+                ...node.returning!.selections,
+                SelectionNode.create(AliasNode.create(readFilter, IdentifierNode.create(READABLE_FLAG))),
+            ]),
+        };
+    }
+
+    private filterReadableRows(result: QueryResult<any>): QueryResult<any> {
+        return {
+            ...result,
+            rows: result.rows
+                // a filter that evaluates to NULL doesn't allow reading
+                // booleans can come back as `true`, `1` or `1n` depending on the database and driver
+                .filter((row) => !!row[READABLE_FLAG])
+                .map(({ [READABLE_FLAG]: _, ...row }) => row),
+        };
     }
 
     private buildIdConditions(table: string, rows: any[]): OperationNode {
@@ -1612,6 +1672,49 @@ function isConstantInsertValue(node: OperationNode): boolean {
     }
     if (RawNode.is(node)) {
         return node.sqlFragments.every((f) => f === '') && node.parameters.every(isConstantInsertValue);
+    }
+    return false;
+}
+
+/**
+ * Whether a returned item is just a column (or all columns), optionally aliased.
+ */
+function isPlainColumnSelection(node: OperationNode): boolean {
+    if (AliasNode.is(node)) {
+        return IdentifierNode.is(node.alias) && isPlainColumnSelection(node.node);
+    }
+    if (ReferenceNode.is(node)) {
+        return ColumnNode.is(node.column) || SelectAllNode.is(node.column);
+    }
+    return ColumnNode.is(node) || SelectAllNode.is(node);
+}
+
+/**
+ * Whether a policy filter only involves constants and columns of `model`'s own row. Node kinds that
+ * aren't known to be safe, like subqueries, raw SQL and function calls, make it not row-local.
+ */
+function isRowLocalFilter(node: OperationNode, model: string): boolean {
+    if (ValueNode.is(node) || OperatorNode.is(node)) {
+        return true;
+    }
+    if (ReferenceNode.is(node)) {
+        return ColumnNode.is(node.column) && !!node.table && getTableName(node.table) === model;
+    }
+    if (ParensNode.is(node)) {
+        return isRowLocalFilter(node.node, model);
+    }
+    if (AndNode.is(node) || OrNode.is(node)) {
+        return isRowLocalFilter(node.left, model) && isRowLocalFilter(node.right, model);
+    }
+    if (BinaryOperationNode.is(node)) {
+        return [node.leftOperand, node.operator, node.rightOperand].every((n) => isRowLocalFilter(n, model));
+    }
+    if (UnaryOperationNode.is(node)) {
+        return isRowLocalFilter(node.operand, model);
+    }
+    if (FunctionNode.is(node)) {
+        // used for null handling of deny rules
+        return node.func === 'coalesce' && node.arguments.every((n) => isRowLocalFilter(n, model));
     }
     return false;
 }
