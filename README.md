@@ -1,3 +1,5 @@
+[English](README.md) | [简体中文](README.zh-CN.md)
+
 <div align="center">
     <a href="https://zenstack.dev">
     <img src="https://raw.githubusercontent.com/zenstackhq/zenstack-docs/main/static/img/new-logo-full.png" height="64" alt="ZenStack">
