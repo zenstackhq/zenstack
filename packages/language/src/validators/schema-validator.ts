@@ -82,7 +82,7 @@ export default class SchemaValidator implements AstValidator<Model> {
         for (const current of [model, ...importedModels]) {
             for (const plugin of current.declarations.filter(isPlugin)) {
                 // a plugin declared in an imported file is reported on the import that leads to it
-                const node = current === model ? plugin : model.imports[0]!;
+                const node = current === model ? plugin : this.findImportLeadingTo(model, current);
                 for (const pluginModel of this.getPluginModels(current, plugin, checkedFiles)) {
                     for (const { name } of pluginModel.declarations) {
                         if (declaredNames.has(name)) {
@@ -97,6 +97,19 @@ export default class SchemaValidator implements AstValidator<Model> {
                 }
             }
         }
+    }
+
+    /**
+     * Gets the first import of `model` that leads to `target`.
+     */
+    private findImportLeadingTo(model: Model, target: Model) {
+        const leading = model.imports.find((imp) => {
+            const imported = resolveImport(this.documents, imp);
+            return (
+                imported && (imported === target || resolveTransitiveImports(this.documents, imported).includes(target))
+            );
+        });
+        return leading ?? model.imports[0]!;
     }
 
     /**

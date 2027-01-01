@@ -64,4 +64,18 @@ describe('Names declared by plugins', () => {
         const result = await loadWithPlugins({ a: 'enum A { X }', b: 'enum B { X }' }, ['a', 'b', 'a']);
         expect(errorsOf(result)).toBe('');
     });
+
+    it('reports a plugin declared in an imported file on the import that leads to it', async () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zenstack-plugins-'));
+        fs.mkdirSync(path.join(dir, 'a'));
+        fs.writeFileSync(path.join(dir, 'a', 'index.js'), '');
+        fs.writeFileSync(path.join(dir, 'a', 'plugin.zmodel'), 'enum SortOrder { Up }');
+        fs.writeFileSync(path.join(dir, 'empty.zmodel'), 'enum Unrelated { X }');
+        fs.writeFileSync(path.join(dir, 'plugins.zmodel'), "plugin p { provider = './a' }");
+        const schema = path.join(dir, 'schema.zmodel');
+        fs.writeFileSync(schema, ["import './empty'", "import './plugins'", prelude].join('\n'));
+
+        // the second line holds the import that reaches the plugin
+        expect(errorsOf(await loadDocument(schema))).toMatch(/schema\.zmodel:2:.*"SortOrder" declared by plugin "p"/);
+    });
 });
