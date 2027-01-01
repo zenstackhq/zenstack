@@ -229,9 +229,12 @@ export class SqliteCrudDialect<Schema extends SchemaDef> extends BaseCrudDialect
         const relationModelDef = requireModel(this.schema, relationModel);
 
         const subQueryName = tmpAlias(`${parentAlias}$${relationField}`);
+        const materializeFields = !this.canJoinWithoutNestedSelect(relationModelDef, payload);
+        const relationFieldRef = (field: string) =>
+            this.jsonFieldRef(relationModel, field, subQueryName, { enumNamesMaterialized: materializeFields });
         let tbl: SelectQueryBuilder<any, any, any>;
 
-        if (this.canJoinWithoutNestedSelect(relationModelDef, payload)) {
+        if (!materializeFields) {
             // join without needing a nested select on relation model
             tbl = this.buildModelSelect(relationModel, subQueryName, payload, false);
 
@@ -284,7 +287,7 @@ export class SqliteCrudDialect<Schema extends SchemaDef> extends BaseCrudDialect
                         // a parameterized computed field is never auto-returned (it needs args)
                         .filter(([, value]) => !(value.computed && value.params))
                         .filter(([name]) => !this.shouldOmitField(omit, relationModel, name))
-                        .map(([field]) => [sql.lit(field), this.fieldRef(relationModel, field, subQueryName, false)])
+                        .map(([field]) => [sql.lit(field), relationFieldRef(field)])
                         .flatMap((v) => v),
                 );
             } else if (payload.select) {
@@ -327,10 +330,7 @@ export class SqliteCrudDialect<Schema extends SchemaDef> extends BaseCrudDialect
                                         ) as ArgsType,
                                     ];
                                 } else {
-                                    return [
-                                        sql.lit(field),
-                                        this.fieldRef(relationModel, field, subQueryName, false) as ArgsType,
-                                    ];
+                                    return [sql.lit(field), relationFieldRef(field) as ArgsType];
                                 }
                             }
                         })
