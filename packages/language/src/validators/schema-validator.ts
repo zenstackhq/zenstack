@@ -1,7 +1,15 @@
-import type { LangiumDocuments, ValidationAcceptor } from 'langium';
-import { isDataSource, type Model } from '../generated/ast';
+import { URI, type LangiumDocuments, type ValidationAcceptor } from 'langium';
+import fs from 'node:fs';
+import path from 'node:path';
+import { STD_LIB_MODULE_NAME } from '../constants';
+import { isDataSource, isPlugin, type Model, type Plugin } from '../generated/ast';
 import type { LibraryDocuments } from '../library-documents';
-import { getAllDeclarationsIncludingImports, resolveImport, resolveTransitiveImports } from '../utils';
+import {
+    getAllDeclarationsIncludingImports,
+    getPluginDocuments,
+    resolveImport,
+    resolveTransitiveImports,
+} from '../utils';
 import { validateDuplicatedDeclarations, type AstValidator } from './common';
 
 /**
@@ -49,8 +57,70 @@ export default class SchemaValidator implements AstValidator<Model> {
         }
 
         if (isUserSchema) {
+            this.validatePluginNames(model, importedModels, accept);
             this.validateDataSources(model, accept);
         }
+    }
+
+    /**
+     * Reports plugins whose top-level names clash with the standard library or with another plugin
+     * used by the schema.
+     */
+    private validatePluginNames(model: Model, importedModels: Model[], accept: ValidationAcceptor) {
+        const declaredNames = new Set(
+            this.documents.all
+                .filter(
+                    (doc) =>
+                        this.libraryDocuments.isLibraryDocument(doc.uri) &&
+                        doc.uri.path.endsWith(`/${STD_LIB_MODULE_NAME}`),
+                )
+                .flatMap((doc) => (doc.parseResult.value as Model).declarations.map((decl) => decl.name))
+                .toArray(),
+        );
+        const checkedFiles = new Set<string>();
+
+        for (const current of [model, ...importedModels]) {
+            for (const plugin of current.declarations.filter(isPlugin)) {
+                // a plugin declared in an imported file is reported on the import that leads to it
+                const node = current === model ? plugin : model.imports[0]!;
+                for (const pluginModel of this.getPluginModels(current, plugin, checkedFiles)) {
+                    for (const { name } of pluginModel.declarations) {
+                        if (declaredNames.has(name)) {
+                            accept(
+                                'error',
+                                `"${name}" declared by plugin "${plugin.name}" is already declared by ZenStack or another plugin`,
+                                { node },
+                            );
+                        }
+                    }
+                    pluginModel.declarations.forEach((decl) => declaredNames.add(decl.name));
+                }
+            }
+        }
+    }
+
+    /**
+     * Gets the loaded documents of a plugin that aren't in `checkedFiles` yet, and adds them to it.
+     */
+    private getPluginModels(model: Model, plugin: Plugin, checkedFiles: Set<string>) {
+        const uri = model.$document?.uri;
+        if (uri?.scheme !== 'file') {
+            return [];
+        }
+
+        return getPluginDocuments({ ...model, declarations: [plugin] }, uri.fsPath).flatMap((file) => {
+            const document = this.documents.getDocument(URI.file(path.resolve(file)));
+            if (!document) {
+                return [];
+            }
+            // the same file can be reached through different paths, e.g., symlinked packages
+            const realPath = fs.realpathSync(file);
+            if (checkedFiles.has(realPath)) {
+                return [];
+            }
+            checkedFiles.add(realPath);
+            return [document.parseResult.value as Model];
+        });
     }
 
     private async validateDataSources(model: Model, accept: ValidationAcceptor) {
