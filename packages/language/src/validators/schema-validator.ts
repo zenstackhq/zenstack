@@ -1,5 +1,5 @@
 import type { LangiumDocuments, ValidationAcceptor } from 'langium';
-import { isDataSource, isFunctionDecl, type Model } from '../generated/ast';
+import { isDataSource, type Model } from '../generated/ast';
 import type { LibraryDocuments } from '../library-documents';
 import { getAllDeclarationsIncludingImports, resolveImport, resolveTransitiveImports } from '../utils';
 import { validateDuplicatedDeclarations, type AstValidator } from './common';
@@ -23,14 +23,13 @@ export default class SchemaValidator implements AstValidator<Model> {
 
         const isUserSchema = !this.libraryDocuments.isLibraryDocument(model.$document?.uri);
 
-        // Function names must be unique across the schema, the standard library, and plugins,
-        // because calls and implementations are matched by name only.
-        const libraryFunctionNames = new Set(
-            isUserSchema && model.declarations.some(isFunctionDecl)
+        // Top-level names must be unique across the schema, the standard library, and plugins,
+        // whatever the kinds of the two declarations.
+        const libraryNames = new Set(
+            isUserSchema
                 ? this.documents.all
                       .filter((doc) => this.libraryDocuments.isLibraryDocument(doc.uri))
-                      .flatMap((doc) => (doc.parseResult.value as Model).declarations.filter(isFunctionDecl))
-                      .map((decl) => decl.name)
+                      .flatMap((doc) => (doc.parseResult.value as Model).declarations.map((decl) => decl.name))
                       .toArray()
                 : [],
         );
@@ -41,8 +40,8 @@ export default class SchemaValidator implements AstValidator<Model> {
                     node: declaration,
                     property: 'name',
                 });
-            } else if (isFunctionDecl(declaration) && libraryFunctionNames.has(declaration.name)) {
-                accept('error', `A function named "${declaration.name}" is already declared by ZenStack or a plugin`, {
+            } else if (libraryNames.has(declaration.name)) {
+                accept('error', `"${declaration.name}" is already declared by ZenStack or a plugin`, {
                     node: declaration,
                     property: 'name',
                 });
