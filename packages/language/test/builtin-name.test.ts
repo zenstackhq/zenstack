@@ -1,8 +1,10 @@
+import { URI } from 'langium';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadDocument } from '../src';
+import { createZModelServices } from '../src/module';
 import { loadSchema, loadSchemaWithError } from './utils';
 
 const prelude = `
@@ -77,5 +79,36 @@ describe('Names declared by plugins', () => {
 
         // the second line holds the import that reaches the plugin
         expect(errorsOf(await loadDocument(schema))).toMatch(/schema\.zmodel:2:.*"SortOrder" declared by plugin "p"/);
+    });
+
+    it('rejects redeclaring a name of a declared plugin, also from an imported file', async () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zenstack-plugins-'));
+        fs.mkdirSync(path.join(dir, 'a'));
+        fs.writeFileSync(path.join(dir, 'a', 'index.js'), '');
+        fs.writeFileSync(path.join(dir, 'a', 'plugin.zmodel'), 'enum Shared { X }');
+        fs.writeFileSync(path.join(dir, 'models.zmodel'), 'model Shared { id Int @id }');
+        const schema = path.join(dir, 'schema.zmodel');
+        fs.writeFileSync(schema, ["import './models'", prelude, "plugin p { provider = './a' }"].join('\n'));
+
+        expect(errorsOf(await loadDocument(schema))).toContain('"Shared" is already declared by ZenStack or a plugin');
+    });
+
+    // a language server keeps the plugins of every project in the workspace loaded
+    it('ignores plugins loaded for another schema', async () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zenstack-plugins-'));
+        const other = path.join(dir, 'plugin.zmodel');
+        fs.writeFileSync(other, 'enum Shared { X }');
+        const schema = path.join(dir, 'schema.zmodel');
+        fs.writeFileSync(schema, [prelude, 'model Shared { id Int @id }'].join('\n'));
+
+        const { shared } = createZModelServices().ZModelLanguage;
+        shared.workspace.LibraryDocuments.mark(URI.file(other));
+        const documents = await Promise.all(
+            [other, schema].map((file) => shared.workspace.LangiumDocuments.getOrCreateDocument(URI.file(file))),
+        );
+        await shared.workspace.DocumentBuilder.build(documents, { validation: true });
+
+        const messages = (documents[1]!.diagnostics ?? []).map((d) => d.message);
+        expect(messages.filter((m) => m.includes('already declared'))).toEqual([]);
     });
 });

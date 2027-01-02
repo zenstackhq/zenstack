@@ -8,6 +8,23 @@ import { PLUGIN_MODULE_NAME } from './constants';
  */
 export class LibraryDocuments {
     private readonly uris = new Set<string>();
+    private readonly requested = new Set<string>();
+
+    /**
+     * Records a library document that the caller asked to load, so it applies to the schema being
+     * loaded whether or not the schema declares it.
+     */
+    markRequested(uri: URI) {
+        this.mark(uri);
+        this.requested.add(uri.toString());
+    }
+
+    /**
+     * Checks if the document at the URI was recorded with {@link markRequested}.
+     */
+    isRequestedDocument(uri: URI) {
+        return this.requested.has(uri.toString());
+    }
 
     /**
      * Records that the document at the URI is a library document: the standard library or a plugin

@@ -33,14 +33,7 @@ export default class SchemaValidator implements AstValidator<Model> {
 
         // Top-level names must be unique across the schema, the standard library, and plugins,
         // whatever the kinds of the two declarations.
-        const libraryNames = new Set(
-            isUserSchema
-                ? this.documents.all
-                      .filter((doc) => this.libraryDocuments.isLibraryDocument(doc.uri))
-                      .flatMap((doc) => (doc.parseResult.value as Model).declarations.map((decl) => decl.name))
-                      .toArray()
-                : [],
-        );
+        const libraryNames = isUserSchema ? this.getLibraryNames(model) : new Set<string>();
 
         for (const declaration of model.declarations) {
             if (importedNames.has(declaration.name)) {
@@ -63,11 +56,10 @@ export default class SchemaValidator implements AstValidator<Model> {
     }
 
     /**
-     * Reports plugins whose top-level names clash with the standard library or with another plugin
-     * used by the schema.
+     * Gets the names declared by the standard library.
      */
-    private validatePluginNames(model: Model, importedModels: Model[], accept: ValidationAcceptor) {
-        const declaredNames = new Set(
+    private getStdLibNames() {
+        return new Set(
             this.documents.all
                 .filter(
                     (doc) =>
@@ -77,6 +69,44 @@ export default class SchemaValidator implements AstValidator<Model> {
                 .flatMap((doc) => (doc.parseResult.value as Model).declarations.map((decl) => decl.name))
                 .toArray(),
         );
+    }
+
+    /**
+     * Gets the names declared by the standard library and by the plugins of any schema that
+     * `model` is part of. Plugins of unrelated projects in the same workspace are left out.
+     */
+    private getLibraryNames(model: Model) {
+        const names = this.getStdLibNames();
+        this.documents.all
+            .filter((doc) => this.libraryDocuments.isRequestedDocument(doc.uri))
+            .flatMap((doc) => (doc.parseResult.value as Model).declarations)
+            .forEach((decl) => names.add(decl.name));
+
+        // the schema can be an imported file, whose plugins are declared by the file importing it
+        const schemas = this.documents.all
+            .filter((doc) => !this.libraryDocuments.isLibraryDocument(doc.uri))
+            .map((doc) => doc.parseResult.value as Model)
+            .toArray()
+            .map((root) => [root, ...resolveTransitiveImports(this.documents, root)])
+            .filter((files) => files.includes(model));
+
+        const checkedFiles = new Set<string>();
+        for (const file of new Set(schemas.flat())) {
+            for (const plugin of file.declarations.filter(isPlugin)) {
+                for (const pluginModel of this.getPluginModels(file, plugin, checkedFiles)) {
+                    pluginModel.declarations.forEach((decl) => names.add(decl.name));
+                }
+            }
+        }
+        return names;
+    }
+
+    /**
+     * Reports plugins whose top-level names clash with the standard library or with another plugin
+     * used by the schema.
+     */
+    private validatePluginNames(model: Model, importedModels: Model[], accept: ValidationAcceptor) {
+        const declaredNames = this.getStdLibNames();
         const checkedFiles = new Set<string>();
 
         for (const current of [model, ...importedModels]) {
