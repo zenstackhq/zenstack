@@ -82,7 +82,7 @@ export async function loadDocument(
         additionalModelFiles.map((file) => {
             // additional model files are plugin documents
             const uri = URI.file(path.resolve(file));
-            services.shared.workspace.LibraryDocuments.mark(uri);
+            services.shared.workspace.LibraryDocuments.markRequested(uri);
             return services.shared.workspace.LangiumDocuments.getOrCreateDocument(uri);
         }),
     );

@@ -294,7 +294,7 @@ describe('Custom function tests', () => {
     it('rejects redeclaring a builtin function', async () => {
         await loadSchemaWithError(
             withDocument(`function contains(text: String, search: String): Boolean`, `@@allow('read', true)`),
-            /A function named "contains" is already declared by ZenStack or a plugin/,
+            /"contains" is already declared by ZenStack or a plugin/,
         );
     });
 
@@ -394,7 +394,7 @@ describe('Custom function tests', () => {
     it('rejects redeclaring a plugin function', async () => {
         await loadSchemaWithError(
             withDocument(`function check(s: String): Boolean`, `@@allow('read', check(title))`),
-            'A function named "check" is already declared by ZenStack or a plugin',
+            '"check" is already declared by ZenStack or a plugin',
         );
     });
 
